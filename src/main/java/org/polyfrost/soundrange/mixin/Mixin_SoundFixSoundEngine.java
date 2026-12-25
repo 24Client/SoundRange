@@ -1,15 +1,20 @@
 package org.polyfrost.soundrange.mixin;
 
 import io.github.moehreag.soundfix.b3d_audio.Listener;
+import io.github.moehreag.soundfix.b3d_audio.ListenerTransform;
 import io.github.moehreag.soundfix.sounds.ChannelAccess;
 import io.github.moehreag.soundfix.sounds.SoundEngine;
+import io.github.moehreag.soundfix.sounds.SoundEngineExecutor;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.options.GameOptions;
 import net.minecraft.client.sound.Sound;
+import net.minecraft.client.sound.SoundCategory;
 import net.minecraft.client.sound.instance.SoundInstance;
 import net.minecraft.entity.living.player.PlayerEntity;
 import net.minecraft.util.math.Vec3d;
 import org.polyfrost.soundrange.client.AcousticParams;
 import org.polyfrost.soundrange.client.AcousticResult;
+import org.polyfrost.soundrange.client.ProjectileAudioManager;
 import org.polyfrost.soundrange.client.SoundFixCompat;
 import org.polyfrost.soundrange.client.SoundOcclusion;
 import org.polyfrost.soundrange.client.SoundProfile;
@@ -37,6 +42,17 @@ public abstract class Mixin_SoundFixSoundEngine {
 
     @Shadow
     @Final
+    private GameOptions options;
+
+    @Shadow
+    private boolean loaded;
+
+    @Shadow
+    @Final
+    private SoundEngineExecutor executor;
+
+    @Shadow
+    @Final
     private Map<SoundInstance, ChannelAccess.ChannelHandle> instanceToChannel;
 
     @Shadow
@@ -53,18 +69,38 @@ public abstract class Mixin_SoundFixSoundEngine {
     private void soundrange$onPreLoadLibrary(CallbackInfo ci) {
         SoundFixCompat.onSoundEnginePreInit();
         SoundRangeOpenAL.resetCapabilities();
+        ProjectileAudioManager.onContextReset();
     }
 
     @Inject(method = "reload", at = @At("HEAD"))
     private void soundrange$onReload(CallbackInfo ci) {
         this.soundrange$activeProfiles.clear();
         SoundRangeOpenAL.resetCapabilities();
+        ProjectileAudioManager.onContextReset();
     }
 
     @Inject(method = "destroy", at = @At("HEAD"))
     private void soundrange$onDestroy(CallbackInfo ci) {
         this.soundrange$activeProfiles.clear();
         SoundRangeOpenAL.resetCapabilities();
+        ProjectileAudioManager.onContextReset();
+    }
+
+    @Inject(method = "pause", at = @At("HEAD"))
+    private void soundrange$onPause(CallbackInfo ci) {
+        ProjectileAudioManager.onPausedOrStopped(this.executor);
+    }
+
+    @Inject(method = "stopAll", at = @At("HEAD"))
+    private void soundrange$onStopAll(CallbackInfo ci) {
+        ProjectileAudioManager.onPausedOrStopped(this.executor);
+    }
+
+    @Inject(method = "updateSource", at = @At("TAIL"))
+    private void soundrange$onUpdateSource(ListenerTransform transform, CallbackInfo ci) {
+        if (this.loaded && transform != null) {
+            ProjectileAudioManager.onFrameUpdate(transform.position(), this.executor);
+        }
     }
 
     @Inject(
@@ -111,6 +147,11 @@ public abstract class Mixin_SoundFixSoundEngine {
 
     @Inject(method = "tickNonPaused", at = @At("TAIL"))
     private void soundrange$onTickNonPaused(CallbackInfo ci) {
+        if (this.loaded) {
+            float playerCatVol = this.options != null ? this.options.getSoundCategoryVolume(SoundCategory.PLAYERS) : 1.0f;
+            ProjectileAudioManager.onClientTick(this.listener.getTransform().position(), playerCatVol, this.executor);
+        }
+
         if (this.soundrange$activeProfiles.isEmpty()) {
             return;
         }

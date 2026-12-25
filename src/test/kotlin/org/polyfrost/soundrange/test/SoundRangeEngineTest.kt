@@ -5,8 +5,13 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import kotlin.math.abs
 import org.polyfrost.soundrange.client.AcousticParams
 import org.polyfrost.soundrange.client.DistantExplosionTracker
+import org.polyfrost.soundrange.client.ProjectileAcousticParams
+import org.polyfrost.soundrange.client.ProjectileAcoustics
+import org.polyfrost.soundrange.client.ProjectileKind
+import org.polyfrost.soundrange.client.ProjectileSynth
 import org.polyfrost.soundrange.client.RemoteActionKind
 import org.polyfrost.soundrange.client.RemoteActionTracker
 import org.polyfrost.soundrange.client.RemoteFootstepTracker
@@ -210,5 +215,50 @@ class SoundRangeEngineTest {
         assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 220.0, 1000L))
         assertFalse(DistantExplosionTracker.shouldSynthesize(113.0, 65.0, 2.0, 113.0, 220.0, 1100L))
         assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 220.0, 1600L))
+    }
+
+    @Test
+    fun `projectile synthesizer generates valid non-silent seamless PCM loops for all projectile types`() {
+        for (kind in ProjectileKind.entries) {
+            val pcm = ProjectileSynth.synthesizePcm16(kind)
+            assertEquals(ProjectileSynth.LOOP_SAMPLES, pcm.size)
+            val maxAbs = pcm.maxOf { abs(it.toInt()) }
+            assertTrue(maxAbs > 10000, "Expected healthy waveform amplitude for $kind, got $maxAbs")
+        }
+    }
+
+    @Test
+    fun `physics Doppler raises pitch on approach, neutral at closest pass, and lowers on recede`() {
+        // Arrow flying along -Z at 60 m/s passing 2m to the right of listener at origin
+        val approaching = ProjectileAcoustics.computeDopplerFactor(
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, 20.0, 0.0, 0.0, -60.0,
+        )
+        val passing = ProjectileAcoustics.computeDopplerFactor(
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, 0.0, 0.0, 0.0, -60.0,
+        )
+        val receding = ProjectileAcoustics.computeDopplerFactor(
+            0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, -20.0, 0.0, 0.0, -60.0,
+        )
+
+        assertTrue(approaching > 1.18 && approaching < 1.24, "Expected ~1.21x approach shift, got $approaching")
+        assertEquals(1.0, passing, 0.001)
+        assertTrue(receding > 0.83 && receding < 0.88, "Expected ~0.85x recede shift, got $receding")
+
+        // Falling TNT only plays while actually descending
+        val params = ProjectileAcousticParams(maxRange = 48f)
+        val stationaryTnt = ProjectileAcoustics.evaluate(
+            ProjectileKind.FALLING_TNT, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 12.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0f, params,
+        )
+        val fallingTnt = ProjectileAcoustics.evaluate(
+            ProjectileKind.FALLING_TNT, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            0.0, 12.0, 0.0, 0.0, -20.0, 0.0, 0.0, 1.0f, params,
+        )
+        assertFalse(stationaryTnt.audible)
+        assertTrue(fallingTnt.audible)
+        assertTrue(fallingTnt.pitch > 1.0f, "Approaching falling TNT should shift slightly higher in pitch")
     }
 }

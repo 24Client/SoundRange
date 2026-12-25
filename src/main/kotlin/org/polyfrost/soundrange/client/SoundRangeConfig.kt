@@ -73,6 +73,44 @@ object SoundRangeConfig : Config(
     var blockOcclusion = true
 
     @JvmStatic
+    @Switch(
+        title = "Projectile Flight Audio",
+        category = "Projectiles",
+        description = "Plays 3D looping flight audio for arrows, fireballs, ender pearls, thrown items, and falling TNT.",
+    )
+    var projectileAudio = true
+
+    @JvmStatic
+    @Switch(
+        title = "Doppler Effect",
+        category = "Projectiles",
+        description = "Applies realistic pitch shift as projectiles fly toward or past you.",
+    )
+    var projectileDoppler = true
+
+    @JvmStatic
+    @Slider(
+        title = "Projectile Hearing Range",
+        category = "Projectiles",
+        description = "Maximum distance at which flying projectiles become audible, in blocks.",
+        min = 16f,
+        max = 128f,
+        step = 4f,
+    )
+    var projectileRange = 48f
+
+    @JvmStatic
+    @Slider(
+        title = "Projectile Volume",
+        category = "Projectiles",
+        description = "Volume multiplier for flying projectile audio.",
+        min = 0f,
+        max = 200f,
+        step = 10f,
+    )
+    var projectileVolume = 100f
+
+    @JvmStatic
     @Slider(
         title = "Footstep Range",
         category = "Ranges",
@@ -178,10 +216,26 @@ object SoundRangeConfig : Config(
         distantPearlFloor = distantPearlFloor / 100f,
     )
 
+    @JvmStatic
+    fun projectileSnapshot(): ProjectileAcousticParams = ProjectileAcousticParams(
+        enabled = enabled && projectileAudio,
+        dopplerEnabled = projectileDoppler,
+        maxRange = projectileRange,
+        volumeScale = projectileVolume / 100f,
+        distanceMuffling = distanceMuffling,
+        mufflingStrength = mufflingStrength / 100f,
+        distantReverb = distantReverb,
+        reverbStrength = reverbStrength / 100f,
+        blockOcclusion = blockOcclusion,
+    )
+
     init {
         addDependency("mufflingStrength", "distanceMuffling")
         addDependency("reverbStrength", "distantReverb")
         addDependency("blockOcclusion", "enabled")
+        addDependency("projectileDoppler", "projectileAudio")
+        addDependency("projectileRange", "projectileAudio")
+        addDependency("projectileVolume", "projectileAudio")
         addDependency("footstepBoost", "enabled")
         addDependency("remotePlayerFootsteps", "enabled")
         addDependency("remoteBlocksAndCombat", "enabled")
