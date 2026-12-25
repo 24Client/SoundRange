@@ -14,7 +14,7 @@ object SoundRangeConfig : Config(
     @Switch(
         title = "Enable Sound Range",
         category = "General",
-        description = "Extends sound hearing range with distance muffling.",
+        description = "Extends sound hearing range with distance cues.",
     )
     var enabled = true
 
@@ -43,13 +43,32 @@ object SoundRangeConfig : Config(
         max = 100f,
         step = 5f,
     )
-    var mufflingStrength = 80f
+    var mufflingStrength = 75f
+
+    @JvmStatic
+    @Switch(
+        title = "Distant Reverb",
+        category = "General",
+        description = "Adds open-air spatial reverb to distant sounds for depth perception.",
+    )
+    var distantReverb = true
+
+    @JvmStatic
+    @Slider(
+        title = "Reverb Strength",
+        category = "General",
+        description = "How much outdoor reverb is blended into distant sounds.",
+        min = 0f,
+        max = 100f,
+        step = 5f,
+    )
+    var reverbStrength = 75f
 
     @JvmStatic
     @Switch(
         title = "Block & Floor Occlusion",
         category = "General",
-        description = "Muffles sounds passing through solid floors and walls.",
+        description = "Gently muffles sounds passing through solid floors and walls.",
     )
     var blockOcclusion = true
 
@@ -62,7 +81,7 @@ object SoundRangeConfig : Config(
         max = 64f,
         step = 2f,
     )
-    var footstepRange = 38f
+    var footstepRange = 44f
 
     @JvmStatic
     @Slider(
@@ -73,7 +92,7 @@ object SoundRangeConfig : Config(
         max = 300f,
         step = 10f,
     )
-    var footstepBoost = 150f
+    var footstepBoost = 160f
 
     @JvmStatic
     @Switch(
@@ -92,7 +111,7 @@ object SoundRangeConfig : Config(
         max = 64f,
         step = 2f,
     )
-    var localActionRange = 38f
+    var localActionRange = 44f
 
     @JvmStatic
     @Switch(
@@ -111,7 +130,7 @@ object SoundRangeConfig : Config(
         max = 128f,
         step = 4f,
     )
-    var combatRange = 64f
+    var combatRange = 72f
 
     @JvmStatic
     @Slider(
@@ -122,7 +141,7 @@ object SoundRangeConfig : Config(
         max = 300f,
         step = 8f,
     )
-    var loudRange = 200f
+    var loudRange = 220f
 
     @JvmStatic
     @Slider(
@@ -148,6 +167,8 @@ object SoundRangeConfig : Config(
         enabled = enabled,
         distanceMuffling = distanceMuffling,
         mufflingStrength = mufflingStrength / 100f,
+        distantReverb = distantReverb,
+        reverbStrength = reverbStrength / 100f,
         blockOcclusion = blockOcclusion,
         footstepRange = footstepRange,
         footstepBoost = footstepBoost / 100f,
@@ -159,6 +180,7 @@ object SoundRangeConfig : Config(
 
     init {
         addDependency("mufflingStrength", "distanceMuffling")
+        addDependency("reverbStrength", "distantReverb")
         addDependency("blockOcclusion", "enabled")
         addDependency("footstepBoost", "enabled")
         addDependency("remotePlayerFootsteps", "enabled")

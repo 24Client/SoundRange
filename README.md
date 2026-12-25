@@ -1,16 +1,13 @@
 # SoundRange
 
-Client-side Minecraft `1.8.9` (Ornithe) mod that overhauls spatial sound distance, low-pass muffling, block/floor occlusion, remote player footsteps & actions, and binaural directional audio for competitive multiplayer.
+Client-side Minecraft `1.8.9` (Ornithe) mod that overhauls spatial sound distance, psychoacoustic depth cues (perceptual inverse-distance decay, air-absorption low-pass filtering, open-air distant reverb, and block/floor occlusion), remote player audio synthesis, and binaural directional audio for competitive multiplayer.
 
 ## Features
-- **Tiered Sound Range & Monotonic Distance Decay:** Extends audible range selectively with a shifted inverse-distance curve so close sounds are always louder and clearer than mid-range or far sounds:
-  - **Loud & Map-Wide (`200` blocks default):** Explosions (`random.explode`), ender pearls (`mob.endermen.portal`, with configurable minimum floor volume), thunder, dragon/wither cues.
-  - **Combat & Projectiles (`64` blocks default):** Fireball launches, TNT fuses, bow shots/hits, glass shatters, water splashes, big falls, and golem/silverfish/blaze cues.
-  - **Footsteps & Movement (`38` blocks default):** Block footsteps (`step.*`) and landings while keeping your own footsteps at vanilla volume.
-  - **Local Actions (`38` blocks default):** Block placing/breaking (`dig.*`), PvP hits (`game.player.hurt`), potions/eating, and chests.
-  - **Exempt (Vanilla):** UI clicks, music, note block jingles, item pickup pops, XP orbs, bow hit dings, and shopkeeper villager sounds stay untouched.
-- **Frequency-Calibrated Distance Muffling (OpenAL EFX):** Maps log-Hz cutoff frequencies into OpenAL Soft's `AL_FILTER_LOWPASS` so close sounds stay crystal clear, ~16-block sounds are audible yet distinctly muffled, and far sounds roll off deeply as they fade out.
-- **Block & Floor Occlusion:** Lightweight line-of-sight solid-block raycast muffles and gently damps sounds passing through floors and walls so players below you or behind cover never sound right next to you.
-- **Remote Player Footsteps, Blocks & Combat:** Synthesizes footsteps, sprint-jump landings, block placements/breaks, PvP hits, and bow/fireball/TNT launches for visible players beyond the server's 16-block sound packet radius, with strict server-packet deduplication and anti-noise guards.
-- **Distant Explosion Detection:** Triggers distant muffled explosion audio when primed TNT detonates or explosion particles appear beyond vanilla's 64-block packet radius.
-- **Binaural Audio (HRTF):** Exposes and syncs SoundFix's OpenAL Soft HRTF directional audio directly from OneConfig.
+- **Psychoacoustic Distance Model:** Combines four natural real-world distance cues so your ears read player and explosion distance subconsciously while staying clearly audible far past vanilla's 16-block cutoff:
+  - **Perceptual $1/r^p$ Decay:** Full crisp volume up close (`0–4.5` blocks), smooth natural decay through mid-range (`16–30` blocks remain clearly audible), and a smoothstep fade-out tail near max range.
+  - **Air-Absorption Low-Pass Filter (OpenAL EFX) with Loudness Compensation:** Warmly softens high frequencies over distance (`~1.6 kHz` at 16m, `~500–800 Hz` at 30–38m, `~210 Hz` for cross-map explosions) with gentle makeup gain so muffling shifts timbre without crushing audibility.
+  - **Direct-to-Reverberant Ratio (OpenAL EFX Outdoor Reverb):** Shared open-air auxiliary reverb bus (`55 ms` late pre-delay, dark `0.25` HF decay ratio) — `0%` wet up close so nearby sounds stay tight and punchy, blooming smoothly into a spacious outdoor tail on distant footsteps, combat, pearls, and cross-map explosions.
+  - **Logarithmic Block & Floor Occlusion:** Lightweight line-of-sight raycast gently damps and warmly muffles sounds through solid walls and floors without making nearby players above/below you silent.
+- **Tiered Ranges & Anti-Noise Budget:** `Loud & Map-Wide` (`220` blocks default), `Combat & Projectiles` (`72` blocks), `Footsteps` (`44` blocks), `Local Actions` (`44` blocks), while UI, music, jingles, pickup pops, XP orbs, villagers, and your own close sounds stay untouched vanilla.
+- **Remote Player Footsteps, Blocks, Combat & Distant Explosions:** Synthesizes footsteps, sprint-jump landings, block placements/breaks, PvP hits, projectile launches, and beyond-64b explosions using client-visible packets with strict server-sound deduplication.
+- **Binaural Audio (HRTF):** Syncs SoundFix's OpenAL Soft HRTF directional audio directly from OneConfig.

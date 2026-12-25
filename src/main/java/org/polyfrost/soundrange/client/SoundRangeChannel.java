@@ -7,5 +7,9 @@ public interface SoundRangeChannel {
 
     void soundrange$setFilterId(int filterId);
 
+    int soundrange$getSendFilterId();
+
+    void soundrange$setSendFilterId(int sendFilterId);
+
     void soundrange$cleanupFilter();
 }

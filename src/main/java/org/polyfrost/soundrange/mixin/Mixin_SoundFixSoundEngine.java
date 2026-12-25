@@ -104,7 +104,8 @@ public abstract class Mixin_SoundFixSoundEngine {
 
         final float gain = result.getAudible() ? result.getGain() : 0.0f;
         final float gainHF = result.getGainHF();
-        handle.execute(channel -> SoundRangeOpenAL.applyToChannel(channel, gain, gainHF));
+        final float reverbSend = result.getReverbSend();
+        handle.execute(channel -> SoundRangeOpenAL.applyToChannel(channel, gain, gainHF, reverbSend));
         this.soundrange$activeProfiles.put(soundInstance, profile);
     }
 
@@ -138,7 +139,8 @@ public abstract class Mixin_SoundFixSoundEngine {
 
             final float gain = result.getAudible() ? result.getGain() : 0.0f;
             final float gainHF = result.getGainHF();
-            handle.execute(channel -> SoundRangeOpenAL.applyToChannel(channel, gain, gainHF));
+            final float reverbSend = result.getReverbSend();
+            handle.execute(channel -> SoundRangeOpenAL.applyToChannel(channel, gain, gainHF, reverbSend));
         }
     }
 

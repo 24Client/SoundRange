@@ -23,13 +23,15 @@ data class SoundProfile(
 data class AcousticParams(
     val enabled: Boolean = true,
     val distanceMuffling: Boolean = true,
-    val mufflingStrength: Float = 0.80f,
+    val mufflingStrength: Float = 0.75f,
+    val distantReverb: Boolean = true,
+    val reverbStrength: Float = 0.75f,
     val blockOcclusion: Boolean = true,
-    val footstepRange: Float = 38f,
-    val footstepBoost: Float = 1.5f,
-    val combatRange: Float = 64f,
-    val localActionRange: Float = 38f,
-    val loudRange: Float = 200f,
+    val footstepRange: Float = 44f,
+    val footstepBoost: Float = 1.6f,
+    val combatRange: Float = 72f,
+    val localActionRange: Float = 44f,
+    val loudRange: Float = 220f,
     val distantPearlFloor: Float = 0.15f,
 )
 
@@ -38,6 +40,7 @@ data class AcousticResult(
     val audible: Boolean,
     val gain: Float,
     val gainHF: Float,
+    val reverbSend: Float,
     val maxDistance: Float,
 )
 
@@ -45,8 +48,8 @@ object SoundRangeEngine {
     // OpenAL Soft's 1-pole EFX low-pass filter references AL_LOWPASS_GAINHF at 5000 Hz.
     private const val EFX_REFERENCE_HZ = 5000.0
     private const val CLEAR_CUTOFF_HZ = 18000.0
-    private const val STRENGTH_TOP_HZ = 10000.0
-    private const val MIN_CUTOFF_HZ = 45.0
+    private const val STRENGTH_TOP_HZ = 8000.0
+    private const val MIN_CUTOFF_HZ = 120.0
 
     private const val SELF_HORIZ_RADIUS = 2.5
     private const val SELF_3D_RADIUS = 3.5
@@ -192,102 +195,106 @@ object SoundRangeEngine {
         occlusionBlocks: Double = 0.0,
     ): AcousticResult {
         if (!params.enabled || profile.tier == SoundTier.EXEMPT) {
-            return AcousticResult(managed = false, audible = baseVolume > 0f, gain = baseVolume, gainHF = 1f, maxDistance = 16f)
+            return AcousticResult(managed = false, audible = baseVolume > 0f, gain = baseVolume, gainHF = 1f, reverbSend = 0f, maxDistance = 16f)
         }
         if (baseVolume <= 0f) {
-            return AcousticResult(managed = true, audible = false, gain = 0f, gainHF = 1f, maxDistance = 16f)
+            return AcousticResult(managed = true, audible = false, gain = 0f, gainHF = 1f, reverbSend = 0f, maxDistance = 16f)
         }
 
         val safeDist = distance.coerceAtLeast(0.0)
-        val safeOcclusion = if (params.blockOcclusion) occlusionBlocks.coerceIn(0.0, SoundOcclusion.MAX_OCCLUSION_SCORE) else 0.0
+        // Compress raw occlusion logarithmically so a single floor or wall hit diagonally never crushes loudness.
+        val rawOcclusion = if (params.blockOcclusion) occlusionBlocks.coerceAtLeast(0.0) else 0.0
+        val effectiveOcclusion = if (rawOcclusion > 0.0) ln(1.0 + rawOcclusion * 1.15).coerceAtMost(2.2) else 0.0
 
-        // Keep the player's own footsteps, block placing/breaking, eating/drinking, and own pearls crisp & vanilla
+        // Keep the player's own footsteps, block placing/breaking, drinking/eating, and own pearls crisp & vanilla
         if ((profile.tier == SoundTier.FOOTSTEPS || profile.tier == SoundTier.LOCAL_ACTION) &&
             horizontalDistanceToLocalPlayer <= SELF_HORIZ_RADIUS &&
             safeDist <= SELF_3D_RADIUS
         ) {
-            return AcousticResult(managed = false, audible = true, gain = baseVolume, gainHF = 1f, maxDistance = 16f)
+            return AcousticResult(managed = false, audible = true, gain = baseVolume, gainHF = 1f, reverbSend = 0f, maxDistance = 16f)
         }
         if (profile.isEnderPearl && safeDist <= PEARL_SELF_RADIUS) {
-            return AcousticResult(managed = false, audible = true, gain = baseVolume, gainHF = 1f, maxDistance = 16f)
+            return AcousticResult(managed = false, audible = true, gain = baseVolume, gainHF = 1f, reverbSend = 0f, maxDistance = 16f)
         }
 
         val maxDistance: Double
         val refDistance: Double
-        val rolloffRate: Double
+        val rolloffExponent: Double
         val lpfStartDist: Double
         val midRefDist: Double
         val midCutoffHz: Double
         val farCutoffHz: Double
+        val reverbStartDist: Double
+        val maxReverbSend: Double
 
         when (profile.tier) {
             SoundTier.MAP_WIDE -> {
                 maxDistance = params.loudRange.toDouble().coerceAtLeast(32.0)
-                refDistance = 8.0
-                rolloffRate = 0.032
-                lpfStartDist = 10.0
-                midRefDist = 48.0
-                midCutoffHz = 480.0
-                farCutoffHz = 75.0
+                refDistance = 10.0
+                rolloffExponent = 0.78
+                lpfStartDist = 14.0
+                midRefDist = 64.0
+                midCutoffHz = 750.0
+                farCutoffHz = 150.0
+                reverbStartDist = 16.0
+                maxReverbSend = 0.78
             }
             SoundTier.LOUD_COMBAT -> {
                 maxDistance = params.combatRange.toDouble().coerceAtLeast(16.0)
-                refDistance = 3.5
-                rolloffRate = 0.085
-                lpfStartDist = 6.0
-                midRefDist = 20.0
-                midCutoffHz = 560.0
-                farCutoffHz = 95.0
+                refDistance = 5.0
+                rolloffExponent = 0.78
+                lpfStartDist = 8.0
+                midRefDist = 24.0
+                midCutoffHz = 1050.0
+                farCutoffHz = 280.0
+                reverbStartDist = 10.0
+                maxReverbSend = 0.48
             }
             SoundTier.FOOTSTEPS -> {
                 maxDistance = params.footstepRange.toDouble().coerceAtLeast(16.0)
-                refDistance = 2.0
-                rolloffRate = 0.145
-                lpfStartDist = 4.5
+                refDistance = 4.5
+                rolloffExponent = 0.76
+                lpfStartDist = 6.0
                 midRefDist = 16.0
-                midCutoffHz = 480.0
-                farCutoffHz = 105.0
+                midCutoffHz = 1100.0
+                farCutoffHz = 320.0
+                reverbStartDist = 8.0
+                maxReverbSend = 0.40
             }
             SoundTier.LOCAL_ACTION -> {
                 maxDistance = params.localActionRange.toDouble().coerceAtLeast(16.0)
-                refDistance = 2.5
-                rolloffRate = 0.140
-                lpfStartDist = 5.0
+                refDistance = 4.5
+                rolloffExponent = 0.78
+                lpfStartDist = 6.0
                 midRefDist = 16.0
-                midCutoffHz = 500.0
-                farCutoffHz = 110.0
+                midCutoffHz = 1150.0
+                farCutoffHz = 340.0
+                reverbStartDist = 8.0
+                maxReverbSend = 0.40
             }
             SoundTier.EXEMPT -> {
-                return AcousticResult(managed = false, audible = true, gain = baseVolume, gainHF = 1f, maxDistance = 16f)
+                return AcousticResult(managed = false, audible = true, gain = baseVolume, gainHF = 1f, reverbSend = 0f, maxDistance = 16f)
             }
         }
 
         if (!profile.isEnderPearl && safeDist >= maxDistance) {
-            return AcousticResult(managed = true, audible = false, gain = 0f, gainHF = 1f, maxDistance = maxDistance.toFloat())
+            return AcousticResult(managed = true, audible = false, gain = 0f, gainHF = 1f, reverbSend = 0f, maxDistance = maxDistance.toFloat())
         }
 
-        // Shifted inverse-distance curve: strictly monotonically decreasing (1/r feel) with clean zero at maxDistance.
-        var attenuation = shiftedInverseAttenuation(safeDist, refDistance, maxDistance, rolloffRate)
+        // Perceptual inverse-distance law (1 / (d / ref)^p) with a smooth fade-out tail only near maxDistance.
+        var attenuation = perceptualDistanceAttenuation(safeDist, refDistance, maxDistance, rolloffExponent)
         if (profile.isEnderPearl) {
             val floor = params.distantPearlFloor.toDouble().coerceIn(0.0, 0.5)
             attenuation = floor + (1.0 - floor) * attenuation
         }
 
-        // Apply gentle volume damping when passing through solid floors or walls (never fully mutes).
-        val occlusionGainFactor = if (safeOcclusion > 0.0) {
-            0.74.pow(safeOcclusion)
+        // Gentle volume damping through floors/walls (~83% for 1 block, ~69% for thick cover) so nearby occluded players remain clearly audible.
+        val occlusionGainFactor = if (effectiveOcclusion > 0.0) {
+            0.83.pow(effectiveOcclusion)
         } else {
             1.0
         }
 
-        // Uniform boost on remote footsteps so gain remains strictly monotonic with distance (close is always louder).
-        val effectiveBaseGain = if (profile.tier == SoundTier.FOOTSTEPS) {
-            min(baseVolume.toDouble() * params.footstepBoost.toDouble().coerceIn(1.0, 3.0), 1.0)
-        } else {
-            baseVolume.toDouble().coerceIn(0.0, 1.0)
-        }
-
-        val finalGain = (effectiveBaseGain * attenuation * occlusionGainFactor).toFloat().coerceIn(0f, 1f)
         val gainHF = computeLowPassGainHF(
             distance = safeDist,
             lpfStartDistance = lpfStartDist,
@@ -295,9 +302,29 @@ object SoundRangeEngine {
             maxDistance = maxDistance,
             midCutoffHz = midCutoffHz,
             farCutoffHz = farCutoffHz,
-            occlusionBlocks = safeOcclusion,
+            effectiveOcclusion = effectiveOcclusion,
             enabled = params.distanceMuffling,
             strength = params.mufflingStrength,
+        )
+
+        // Compensate gently for broadband energy lost to low-pass filtering so tone shifts without crushing audibility.
+        val lpfMakeupGain = 1.0 + (1.0 - gainHF.toDouble()) * 0.28
+
+        val effectiveBaseGain = if (profile.tier == SoundTier.FOOTSTEPS) {
+            min(baseVolume.toDouble() * params.footstepBoost.toDouble().coerceIn(1.0, 3.0), 1.0)
+        } else {
+            baseVolume.toDouble().coerceIn(0.0, 1.0)
+        }
+
+        val finalGain = (effectiveBaseGain * attenuation * occlusionGainFactor * lpfMakeupGain).toFloat().coerceIn(0f, 1f)
+
+        val reverbSend = computeReverbSend(
+            distance = safeDist,
+            reverbStartDist = reverbStartDist,
+            maxDistance = maxDistance,
+            maxReverbSend = maxReverbSend,
+            enabled = params.distantReverb,
+            strength = params.reverbStrength,
         )
 
         return AcousticResult(
@@ -305,23 +332,35 @@ object SoundRangeEngine {
             audible = finalGain > 0.0004f,
             gain = finalGain,
             gainHF = gainHF,
+            reverbSend = reverbSend,
             maxDistance = maxDistance.toFloat(),
         )
     }
 
+    /**
+     * Real-world perceptual inverse-distance decay (1 / (d / ref)^p) multiplied by a smooth
+     * fade-out window in the final 25% of maxDistance so sounds stay clearly audible through
+     * mid-to-far range and fade smoothly to 0 at maxDistance without a hard cutoff.
+     */
     @JvmStatic
-    fun shiftedInverseAttenuation(
+    fun perceptualDistanceAttenuation(
         distance: Double,
         refDistance: Double,
         maxDistance: Double,
-        rolloffRate: Double,
+        rolloffExponent: Double,
     ): Double {
         if (distance <= refDistance) return 1.0
         if (distance >= maxDistance || maxDistance <= refDistance) return 0.0
 
-        val rawAtDist = 1.0 / (1.0 + rolloffRate * (distance - refDistance))
-        val rawAtMax = 1.0 / (1.0 + rolloffRate * (maxDistance - refDistance))
-        return ((rawAtDist - rawAtMax) / (1.0 - rawAtMax)).coerceIn(0.0, 1.0)
+        val baseDecay = (refDistance / distance).pow(rolloffExponent)
+        val fadeStart = refDistance + (maxDistance - refDistance) * 0.72
+        if (distance <= fadeStart) {
+            return baseDecay.coerceIn(0.0, 1.0)
+        }
+        val u = ((distance - fadeStart) / (maxDistance - fadeStart)).coerceIn(0.0, 1.0)
+        // Smoothstep tail from 1 -> 0 over the final 28% of range
+        val tail = 1.0 - (u * u * (3.0 - 2.0 * u))
+        return (baseDecay * tail).coerceIn(0.0, 1.0)
     }
 
     /**
@@ -333,7 +372,7 @@ object SoundRangeEngine {
         if (cutoffHz >= CLEAR_CUTOFF_HZ) return 1.0f
         val clamped = cutoffHz.coerceIn(MIN_CUTOFF_HZ, CLEAR_CUTOFF_HZ)
         val ratio = clamped / sqrt(clamped * clamped + EFX_REFERENCE_HZ * EFX_REFERENCE_HZ)
-        return ratio.toFloat().coerceIn(0.003f, 1.0f)
+        return ratio.toFloat().coerceIn(0.02f, 1.0f)
     }
 
     @JvmStatic
@@ -344,27 +383,25 @@ object SoundRangeEngine {
         maxDistance: Double,
         midCutoffHz: Double,
         farCutoffHz: Double,
-        occlusionBlocks: Double,
+        effectiveOcclusion: Double,
         enabled: Boolean,
         strength: Float,
     ): Float {
         val clampedStrength = strength.toDouble().coerceIn(0.0, 1.0)
         val hasDistanceMuffle = enabled && clampedStrength > 0.0 && distance > lpfStartDistance && maxDistance > lpfStartDistance
-        val hasOcclusion = occlusionBlocks > 0.0
+        val hasOcclusion = effectiveOcclusion > 0.0
 
         if (!hasDistanceMuffle && !hasOcclusion) {
             return 1.0f
         }
 
-        // Start from clear frequency and apply distance cutoff curve in log-Hz space (perceptual octaves).
         var cutoffHz = CLEAR_CUTOFF_HZ
 
         if (hasDistanceMuffle) {
             val effectiveMid = midRefDistance.coerceIn(lpfStartDistance + 1.0, maxDistance)
             val fullStrengthCutoff = if (distance <= effectiveMid) {
                 val u = ((distance - lpfStartDistance) / (effectiveMid - lpfStartDistance)).coerceIn(0.0, 1.0)
-                // Smooth perceptual transition from clear (~9000 Hz) down to clearly muffled at midRef (16 blocks)
-                logLerp(9000.0, midCutoffHz, u.pow(0.85))
+                logLerp(10000.0, midCutoffHz, u.pow(0.9))
             } else {
                 val u = ((distance - effectiveMid) / (maxDistance - effectiveMid).coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
                 logLerp(midCutoffHz, farCutoffHz, u)
@@ -372,14 +409,37 @@ object SoundRangeEngine {
             cutoffHz = logLerp(STRENGTH_TOP_HZ, fullStrengthCutoff, clampedStrength)
         }
 
-        // Solid floors/walls strongly muffle high frequencies even at close distances.
+        // Solid floors/walls warm-muffle high frequencies without making close sounds feel underwater (~1100 Hz for 1 wall/floor).
         if (hasOcclusion) {
-            val occStrength = if (enabled) clampedStrength.coerceAtLeast(0.5) else 0.75
-            val occludedMaxCutoff = 2200.0 * 0.24.pow(occlusionBlocks * occStrength)
+            val occStrength = if (enabled) clampedStrength.coerceIn(0.35, 1.0) else 0.70
+            val occludedMaxCutoff = 2800.0 * 0.42.pow(effectiveOcclusion * occStrength)
             cutoffHz = min(cutoffHz, occludedMaxCutoff)
         }
 
         return cutoffHzToGainHF(cutoffHz)
+    }
+
+    /**
+     * Direct-to-Reverberant Ratio (D/R) cue: 0% wet up close so nearby sounds stay tight and crisp,
+     * ramping smoothly into a warm open-air reverb tail with distance so the brain subconsciously
+     * perceives depth and outdoor space even while the sound stays easy to hear.
+     */
+    @JvmStatic
+    fun computeReverbSend(
+        distance: Double,
+        reverbStartDist: Double,
+        maxDistance: Double,
+        maxReverbSend: Double,
+        enabled: Boolean,
+        strength: Float,
+    ): Float {
+        val clampedStrength = strength.toDouble().coerceIn(0.0, 1.0)
+        if (!enabled || clampedStrength <= 0.0 || distance <= reverbStartDist || maxDistance <= reverbStartDist) {
+            return 0.0f
+        }
+        val t = ((distance - reverbStartDist) / (maxDistance - reverbStartDist)).coerceIn(0.0, 1.0)
+        // Mild square-root ramp so 16-30m already carries a natural subtle outdoor tail
+        return (maxReverbSend * t.pow(0.75) * clampedStrength).toFloat().coerceIn(0.0f, 0.90f)
     }
 
     private fun logLerp(a: Double, b: Double, t: Double): Double {

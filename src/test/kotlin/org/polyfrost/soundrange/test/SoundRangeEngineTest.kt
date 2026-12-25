@@ -45,7 +45,6 @@ class SoundRangeEngineTest {
         assertEquals(SoundTier.LOCAL_ACTION, SoundRangeEngine.classify("random.drink").tier)
         assertEquals(SoundTier.LOCAL_ACTION, SoundRangeEngine.classify("game.player.hurt").tier)
 
-        // Clutter / UI / jingles stay untouched
         assertEquals(SoundTier.EXEMPT, SoundRangeEngine.classify("gui.button.press").tier)
         assertEquals(SoundTier.EXEMPT, SoundRangeEngine.classify("note.pling").tier)
         assertEquals(SoundTier.EXEMPT, SoundRangeEngine.classify("random.pop").tier)
@@ -56,55 +55,56 @@ class SoundRangeEngineTest {
     }
 
     @Test
-    fun `distance attenuation is strictly monotonic and 16 blocks is clearly muffled`() {
-        val params = AcousticParams(mufflingStrength = 1.0f, footstepRange = 38f, footstepBoost = 1.5f)
+    fun `4m is full crisp volume while 16m and 30m stay clearly audible with progressive depth cues`() {
+        val params = AcousticParams(mufflingStrength = 0.75f, reverbStrength = 0.75f, footstepRange = 44f, footstepBoost = 1.6f)
         val profile = SoundRangeEngine.classify("step.cloth")
 
-        // Local player's own footsteps stay vanilla
         val selfStep = SoundRangeEngine.computeAcoustics(profile, 1.62, 0.2, 0.15f, params)
         assertFalse(selfStep.managed)
         assertEquals(1.0f, selfStep.gainHF)
+        assertEquals(0.0f, selfStep.reverbSend)
 
-        val close = SoundRangeEngine.computeAcoustics(profile, 3.0, 3.0, 0.15f, params)
-        val midNear = SoundRangeEngine.computeAcoustics(profile, 9.0, 9.0, 0.15f, params)
+        val four = SoundRangeEngine.computeAcoustics(profile, 4.0, 4.0, 0.15f, params)
         val sixteen = SoundRangeEngine.computeAcoustics(profile, 16.0, 16.0, 0.15f, params)
-        val far = SoundRangeEngine.computeAcoustics(profile, 28.0, 28.0, 0.15f, params)
-        val beyond = SoundRangeEngine.computeAcoustics(profile, 45.0, 45.0, 0.15f, params)
+        val thirty = SoundRangeEngine.computeAcoustics(profile, 30.0, 30.0, 0.15f, params)
+        val beyond = SoundRangeEngine.computeAcoustics(profile, 55.0, 55.0, 0.15f, params)
 
-        // Close is crystal clear and strictly louder than every farther point
-        assertEquals(1.0f, close.gainHF, 0.001f)
-        assertTrue(close.gain > midNear.gain, "close (${close.gain}) must be louder than midNear (${midNear.gain})")
-        assertTrue(midNear.gain > sixteen.gain, "midNear (${midNear.gain}) must be louder than 16m (${sixteen.gain})")
-        assertTrue(sixteen.gain > far.gain, "16m (${sixteen.gain}) must be louder than far (${far.gain})")
+        // 4 blocks clear LOS: 100% crisp, 100% dry, full base volume
+        assertEquals(1.0f, four.gainHF, 0.001f)
+        assertEquals(0.0f, four.reverbSend, 0.001f)
+        assertEquals(0.24f, four.gain, 0.005f)
 
-        // 16 blocks should be audible AND genuinely muffled (gainHF <= 0.15 at 100% strength)
-        assertTrue(sixteen.audible)
-        assertTrue(sixteen.gainHF <= 0.15f, "Expected strong 16m muffling, got gainHF=${sixteen.gainHF}")
+        // Strictly monotonic volume, brightness, and increasing reverb depth cue
+        assertTrue(four.gain > sixteen.gain && sixteen.gain > thirty.gain)
+        assertTrue(four.gainHF > sixteen.gainHF && sixteen.gainHF > thirty.gainHF)
+        assertTrue(four.reverbSend < sixteen.reverbSend && sixteen.reverbSend < thirty.reverbSend)
 
-        // Far (28 blocks) should be very muffled and quiet
-        assertTrue(far.audible)
-        assertTrue(far.gainHF < 0.06f, "Expected heavy far muffling, got gainHF=${far.gainHF}")
+        // 16m and 30m must remain clearly audible (not crushed into silence)
+        assertTrue(sixteen.gain >= 0.10f, "Expected clearly audible 16m footsteps, got ${sixteen.gain}")
+        assertTrue(thirty.gain >= 0.06f, "Expected clearly audible 30m footsteps, got ${thirty.gain}")
+        assertTrue(sixteen.gainHF in 0.25f..0.60f, "Expected warm mid-distance LPF at 16m, got ${sixteen.gainHF}")
+        assertTrue(thirty.gainHF < 0.30f, "Expected deeper LPF at 30m, got ${thirty.gainHF}")
         assertFalse(beyond.audible)
     }
 
     @Test
-    fun `solid floor or wall occlusion muffles and damps even close sounds`() {
-        val params = AcousticParams(mufflingStrength = 0.8f, blockOcclusion = true)
-        val profile = SoundRangeEngine.classify("step.wood")
+    fun `close player above a floor or behind a wall stays clearly audible yet warmly muffled`() {
+        val params = AcousticParams(mufflingStrength = 0.75f, blockOcclusion = true, footstepRange = 44f, footstepBoost = 1.6f)
+        val profile = SoundRangeEngine.classify("step.cloth")
 
-        val clearLineOfSight = SoundRangeEngine.computeAcoustics(profile, 6.0, 6.0, 0.15f, params, occlusionBlocks = 0.0)
-        val belowOneFloor = SoundRangeEngine.computeAcoustics(profile, 6.0, 6.0, 0.15f, params, occlusionBlocks = 1.0)
-        val behindTwoBlocks = SoundRangeEngine.computeAcoustics(profile, 6.0, 6.0, 0.15f, params, occlusionBlocks = 2.0)
+        val clearClose = SoundRangeEngine.computeAcoustics(profile, 7.2, 4.0, 0.15f, params, occlusionBlocks = 0.0)
+        val aboveFloor = SoundRangeEngine.computeAcoustics(profile, 7.2, 4.0, 0.15f, params, occlusionBlocks = 2.0)
 
-        assertTrue(belowOneFloor.audible)
-        assertTrue(belowOneFloor.gain < clearLineOfSight.gain, "Occluded floor sound should be quieter")
-        assertTrue(belowOneFloor.gainHF < 0.18f, "Player below a floor should sound noticeably muffled, got ${belowOneFloor.gainHF}")
-        assertTrue(behindTwoBlocks.gainHF < belowOneFloor.gainHF, "Two solid blocks should muffle more than one")
+        assertTrue(aboveFloor.audible)
+        // Must stay loud enough to hear clearly when only 4m forward / 6m up
+        assertTrue(aboveFloor.gain >= clearClose.gain * 0.65f, "Close occluded player should remain loud, got ${aboveFloor.gain} vs ${clearClose.gain}")
+        // And have a warm floor/wall filter hint rather than underwater silence
+        assertTrue(aboveFloor.gainHF in 0.15f..0.45f, "Expected warm floor muffle, got ${aboveFloor.gainHF}")
     }
 
     @Test
-    fun `explosions carry across map with strong progressive muffling`() {
-        val params = AcousticParams(loudRange = 200f, mufflingStrength = 0.8f)
+    fun `explosions carry across map with progressive LPF and open-air reverb tail`() {
+        val params = AcousticParams(loudRange = 220f, mufflingStrength = 0.75f, reverbStrength = 0.75f)
         val profile = SoundRangeEngine.classify("random.explode")
 
         val close = SoundRangeEngine.computeAcoustics(profile, 8.0, 8.0, 1.0f, params)
@@ -114,14 +114,17 @@ class SoundRangeEngineTest {
         assertTrue(close.audible && mid.audible && far.audible)
         assertEquals(1.0f, close.gain, 0.001f)
         assertEquals(1.0f, close.gainHF, 0.001f)
+        assertEquals(0.0f, close.reverbSend, 0.001f)
+
         assertTrue(close.gain > mid.gain && mid.gain > far.gain)
         assertTrue(close.gainHF > mid.gainHF && mid.gainHF > far.gainHF)
-        assertTrue(far.gainHF < 0.06f, "Expected deep muffled far explosion, got ${far.gainHF}")
+        assertTrue(mid.reverbSend > 0.15f && far.reverbSend > mid.reverbSend, "Expected growing outdoor reverb tail")
+        assertTrue(far.gain >= 0.08f, "Expected clearly audible distant cross-map explosion, got ${far.gain}")
     }
 
     @Test
-    fun `ender pearls keep map-wide floor volume while applying distance LPF`() {
-        val params = AcousticParams(loudRange = 200f, distantPearlFloor = 0.15f, mufflingStrength = 0.8f)
+    fun `ender pearls keep map-wide floor volume with distance LPF and reverb`() {
+        val params = AcousticParams(loudRange = 220f, distantPearlFloor = 0.15f, mufflingStrength = 0.75f, reverbStrength = 0.75f)
         val pearl = SoundRangeEngine.classify("mob.endermen.portal")
 
         val own = SoundRangeEngine.computeAcoustics(pearl, 0.5, 0.5, 1.0f, params)
@@ -134,8 +137,9 @@ class SoundRangeEngineTest {
 
         val crossMap = SoundRangeEngine.computeAcoustics(pearl, 250.0, 250.0, 1.0f, params)
         assertTrue(crossMap.audible)
-        assertEquals(0.15f, crossMap.gain, 0.005f)
-        assertTrue(crossMap.gainHF < 0.05f, "Expected deeply muffled cross-map pearl, got ${crossMap.gainHF}")
+        assertTrue(crossMap.gain >= 0.15f)
+        assertTrue(crossMap.gainHF < 0.15f, "Expected muffled cross-map pearl, got ${crossMap.gainHF}")
+        assertTrue(crossMap.reverbSend > 0.45f, "Expected spacious reverb on cross-map pearl, got ${crossMap.reverbSend}")
     }
 
     @Test
@@ -192,24 +196,19 @@ class SoundRangeEngineTest {
         assertTrue(RemoteFootstepTracker.hasRecentServerFootstepNear(11.0, 64.0, 21.0, 1200L))
         assertFalse(RemoteFootstepTracker.hasRecentServerFootstepNear(11.0, 64.0, 21.0, 2000L))
 
-        // Block update within 15m should not synthesize
-        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 20.0, 64.0, 0.0, 12.0, 38.0, 1000L))
-        // Block update at 24m synthesizes once, then cools down briefly
-        assertTrue(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 24.0, 64.0, 0.0, 24.0, 38.0, 1000L))
-        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 24.5, 64.0, 0.0, 24.5, 38.0, 1040L))
-        // Server dig.* sound suppresses nearby synthesis
+        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 20.0, 64.0, 0.0, 12.0, 44.0, 1000L))
+        assertTrue(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 24.0, 64.0, 0.0, 24.0, 44.0, 1000L))
+        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 24.5, 64.0, 0.0, 24.5, 44.0, 1040L))
         RemoteActionTracker.recordServerSound("dig.cloth", 30.0, 64.0, 0.0, 2000L)
-        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 30.5, 64.0, 0.0, 30.5, 38.0, 2100L))
+        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.BLOCK, 30.5, 64.0, 0.0, 30.5, 44.0, 2100L))
 
-        // Server hurt sound suppresses distant hurt synthesis
         RemoteActionTracker.recordServerSound("game.player.hurt", 25.0, 64.0, 0.0, 3000L)
-        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.HURT, 25.5, 64.0, 0.0, 25.5, 38.0, 3100L))
-        assertTrue(RemoteActionTracker.shouldSynthesize(RemoteActionKind.HURT, 25.5, 64.0, 0.0, 25.5, 38.0, 3600L))
+        assertFalse(RemoteActionTracker.shouldSynthesize(RemoteActionKind.HURT, 25.5, 64.0, 0.0, 25.5, 44.0, 3100L))
+        assertTrue(RemoteActionTracker.shouldSynthesize(RemoteActionKind.HURT, 25.5, 64.0, 0.0, 25.5, 44.0, 3600L))
 
-        // Explosion dedup
-        assertFalse(DistantExplosionTracker.shouldSynthesize(100.0, 64.0, 0.0, 40.0, 200.0, 1000L))
-        assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 200.0, 1000L))
-        assertFalse(DistantExplosionTracker.shouldSynthesize(113.0, 65.0, 2.0, 113.0, 200.0, 1100L))
-        assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 200.0, 1600L))
+        assertFalse(DistantExplosionTracker.shouldSynthesize(100.0, 64.0, 0.0, 40.0, 220.0, 1000L))
+        assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 220.0, 1000L))
+        assertFalse(DistantExplosionTracker.shouldSynthesize(113.0, 65.0, 2.0, 113.0, 220.0, 1100L))
+        assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 220.0, 1600L))
     }
 }

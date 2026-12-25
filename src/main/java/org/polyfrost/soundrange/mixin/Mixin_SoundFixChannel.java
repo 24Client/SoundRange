@@ -20,6 +20,9 @@ public abstract class Mixin_SoundFixChannel implements SoundRangeChannel {
     @Unique
     private int soundrange$filterId = 0;
 
+    @Unique
+    private int soundrange$sendFilterId = 0;
+
     @Override
     public int soundrange$getSource() {
         return this.source;
@@ -33,6 +36,16 @@ public abstract class Mixin_SoundFixChannel implements SoundRangeChannel {
     @Override
     public void soundrange$setFilterId(int filterId) {
         this.soundrange$filterId = filterId;
+    }
+
+    @Override
+    public int soundrange$getSendFilterId() {
+        return this.soundrange$sendFilterId;
+    }
+
+    @Override
+    public void soundrange$setSendFilterId(int sendFilterId) {
+        this.soundrange$sendFilterId = sendFilterId;
     }
 
     @Override
