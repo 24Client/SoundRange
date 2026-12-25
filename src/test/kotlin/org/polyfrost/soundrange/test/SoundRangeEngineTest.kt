@@ -215,6 +215,13 @@ class SoundRangeEngineTest {
         assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 220.0, 1000L))
         assertFalse(DistantExplosionTracker.shouldSynthesize(113.0, 65.0, 2.0, 113.0, 220.0, 1100L))
         assertTrue(DistantExplosionTracker.shouldSynthesize(110.0, 64.0, 0.0, 110.0, 220.0, 1600L))
+
+        // Fireball throw synthesis works at close range (0-15b) and long range when server omits it
+        assertTrue(RemoteActionTracker.shouldSynthesizeFireballLaunch(2.0, 65.0, 2.0, 2.0, 72.0, 5000L))
+        assertTrue(RemoteActionTracker.shouldSynthesizeFireballLaunch(40.0, 65.0, 0.0, 40.0, 72.0, 5000L))
+        // Suppresses synthesis if the server already sent mob.ghast.fireball nearby
+        RemoteActionTracker.recordServerSound("mob.ghast.fireball", 10.0, 65.0, 0.0, 6000L)
+        assertFalse(RemoteActionTracker.shouldSynthesizeFireballLaunch(11.0, 65.0, 0.5, 11.0, 72.0, 6050L))
     }
 
     @Test

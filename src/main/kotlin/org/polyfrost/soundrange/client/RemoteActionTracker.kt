@@ -32,21 +32,32 @@ object RemoteActionTracker {
     private const val ENTITY_TYPE_FIREBALL = 63
     private const val ENTITY_TYPE_SMALL_FIREBALL = 64
 
+    private data class PendingFireballLaunch(
+        val x: Double,
+        val y: Double,
+        val z: Double,
+        var ticksRemaining: Int = 1,
+    )
+
     private val recentServerBlock = ArrayDeque<RecentSoundMarker>()
     private val recentServerHurt = ArrayDeque<RecentSoundMarker>()
     private val recentServerProjectile = ArrayDeque<RecentSoundMarker>()
+    private val recentServerFireball = ArrayDeque<RecentSoundMarker>()
     private val recentSynthBlock = ArrayDeque<RecentSoundMarker>()
     private val recentSynthHurt = ArrayDeque<RecentSoundMarker>()
     private val recentSynthProjectile = ArrayDeque<RecentSoundMarker>()
+    private val pendingFireballLaunches = ArrayDeque<PendingFireballLaunch>()
 
     @JvmStatic
     fun reset() {
         recentServerBlock.clear()
         recentServerHurt.clear()
         recentServerProjectile.clear()
+        recentServerFireball.clear()
         recentSynthBlock.clear()
         recentSynthHurt.clear()
         recentSynthProjectile.clear()
+        pendingFireballLaunches.clear()
     }
 
     @JvmStatic
@@ -56,7 +67,11 @@ object RemoteActionTracker {
         when {
             id.startsWith("dig.") -> pushMarker(recentServerBlock, x, y, z, nowMs, SERVER_DEDUP_WINDOW_MS)
             id.endsWith(".hurt") || id.contains(".hurt.") -> pushMarker(recentServerHurt, x, y, z, nowMs, SERVER_DEDUP_WINDOW_MS)
-            id == "random.bow" || id == "mob.ghast.fireball" || id == "game.tnt.primed" ->
+            id == "mob.ghast.fireball" -> {
+                pushMarker(recentServerFireball, x, y, z, nowMs, SERVER_DEDUP_WINDOW_MS)
+                pushMarker(recentServerProjectile, x, y, z, nowMs, SERVER_DEDUP_WINDOW_MS)
+            }
+            id == "random.bow" || id == "game.tnt.primed" ->
                 pushMarker(recentServerProjectile, x, y, z, nowMs, SERVER_DEDUP_WINDOW_MS)
         }
     }
@@ -189,22 +204,100 @@ object RemoteActionTracker {
         )
     }
 
+    /**
+     * Pure check for whether a deferred fireball launch sound should be synthesized (works at ALL distances
+     * from 0 up to maxRange so servers like Hypixel that omit mob.ghast.fireball still get a launch sound,
+     * while deduplicating cleanly against servers that DO send mob.ghast.fireball in the same tick).
+     */
+    @JvmStatic
+    fun shouldSynthesizeFireballLaunch(
+        x: Double,
+        y: Double,
+        z: Double,
+        distance: Double,
+        maxRange: Double,
+        nowMs: Long = System.currentTimeMillis(),
+    ): Boolean {
+        if (distance < 0.0 || distance >= maxRange) return false
+        if (hasMarkerNear(recentServerFireball, x, y, z, 5.5, nowMs, SERVER_DEDUP_WINDOW_MS)) {
+            return false
+        }
+        if (hasMarkerNear(recentSynthProjectile, x, y, z, 3.0, nowMs, PROJECTILE_COOLDOWN_MS)) {
+            return false
+        }
+        pushMarker(recentSynthProjectile, x, y, z, nowMs, PROJECTILE_COOLDOWN_MS)
+        return true
+    }
+
+    @JvmStatic
+    fun onClientWorldTick() {
+        if (pendingFireballLaunches.isEmpty()) return
+        if (!SoundRangeConfig.enabled || !SoundRangeConfig.fireballThrowSound) {
+            pendingFireballLaunches.clear()
+            return
+        }
+        val mc = Minecraft.getInstance() ?: return
+        val camera = mc.camera ?: mc.player ?: return
+        val maxRange = SoundRangeConfig.combatRange.toDouble()
+        val nowMs = System.currentTimeMillis()
+
+        val remaining = ArrayDeque<PendingFireballLaunch>()
+        while (pendingFireballLaunches.isNotEmpty()) {
+            val item = pendingFireballLaunches.removeFirst()
+            if (item.ticksRemaining > 0) {
+                item.ticksRemaining--
+                remaining.addLast(item)
+                continue
+            }
+            val distance = camera.distanceTo(item.x, item.y, item.z)
+            if (shouldSynthesizeFireballLaunch(item.x, item.y, item.z, distance, maxRange, nowMs)) {
+                val pitch = 0.88f + ThreadLocalRandom.current().nextFloat() * 0.24f
+                mc.soundManager.play(
+                    SimpleSoundInstance(
+                        Identifier("mob.ghast.fireball"),
+                        1.0f,
+                        pitch,
+                        item.x.toFloat(),
+                        item.y.toFloat(),
+                        item.z.toFloat(),
+                    ),
+                )
+            }
+        }
+        while (remaining.isNotEmpty()) {
+            pendingFireballLaunches.addLast(remaining.removeFirst())
+        }
+    }
+
     @JvmStatic
     fun onAddEntityPacket(entityType: Int, rawX: Int, rawY: Int, rawZ: Int) {
-        if (!SoundRangeConfig.enabled || !SoundRangeConfig.remoteBlocksAndCombat) return
+        if (!SoundRangeConfig.enabled) return
+
+        val wx = rawX / 32.0
+        val wy = rawY / 32.0
+        val wz = rawZ / 32.0
+
+        // Fireballs: defer by 1 tick so servers that send mob.ghast.fireball in the same tick don't double-play,
+        // while servers that omit the fireball launch sound (e.g. Hypixel BedWars) still play it at any distance.
+        if (entityType == ENTITY_TYPE_FIREBALL || entityType == ENTITY_TYPE_SMALL_FIREBALL) {
+            if (!SoundRangeConfig.fireballThrowSound) return
+            pendingFireballLaunches.addLast(PendingFireballLaunch(wx, wy, wz, ticksRemaining = 1))
+            while (pendingFireballLaunches.size > 32) {
+                pendingFireballLaunches.removeFirst()
+            }
+            return
+        }
+
+        if (!SoundRangeConfig.remoteBlocksAndCombat) return
 
         val soundName = when (entityType) {
             ENTITY_TYPE_ARROW -> "random.bow"
-            ENTITY_TYPE_FIREBALL, ENTITY_TYPE_SMALL_FIREBALL -> "mob.ghast.fireball"
             ENTITY_TYPE_TNT -> "game.tnt.primed"
             else -> return
         }
 
         val mc = Minecraft.getInstance() ?: return
         val camera = mc.camera ?: mc.player ?: return
-        val wx = rawX / 32.0
-        val wy = rawY / 32.0
-        val wz = rawZ / 32.0
         val distance = camera.distanceTo(wx, wy, wz)
         val maxRange = SoundRangeConfig.combatRange.toDouble()
         if (!shouldSynthesize(RemoteActionKind.PROJECTILE, wx, wy, wz, distance, maxRange)) return

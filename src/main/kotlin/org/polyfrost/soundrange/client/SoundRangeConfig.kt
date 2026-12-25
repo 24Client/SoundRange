@@ -82,6 +82,14 @@ object SoundRangeConfig : Config(
 
     @JvmStatic
     @Switch(
+        title = "Fireball Throw Sound",
+        category = "Projectiles",
+        description = "Plays a launch sound when fireballs are thrown if the server omits it.",
+    )
+    var fireballThrowSound = true
+
+    @JvmStatic
+    @Switch(
         title = "Doppler Effect",
         category = "Projectiles",
         description = "Applies realistic pitch shift as projectiles fly toward or past you.",
@@ -249,6 +257,7 @@ object SoundRangeConfig : Config(
         addDependency("projectileRange", "projectileAudio")
         addDependency("projectileVolume", "projectileAudio")
         addDependency("projectileOverlayVolume", "projectileAudio")
+        addDependency("fireballThrowSound", "enabled")
         addDependency("footstepBoost", "enabled")
         addDependency("remotePlayerFootsteps", "enabled")
         addDependency("remoteBlocksAndCombat", "enabled")

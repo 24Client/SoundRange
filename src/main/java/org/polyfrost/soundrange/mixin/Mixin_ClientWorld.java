@@ -19,6 +19,7 @@ public abstract class Mixin_ClientWorld {
     @Inject(method = "tick", at = @At("TAIL"))
     private void soundrange$onWorldTick(CallbackInfo ci) {
         RemoteFootstepTracker.onClientWorldTick((ClientWorld) (Object) this);
+        RemoteActionTracker.onClientWorldTick();
     }
 
     @Inject(method = "setBlockStateFromPacket", at = @At("HEAD"))
