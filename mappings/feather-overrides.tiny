@@ -1,0 +1,3 @@
+tiny	2	0	intermediary	named
+c	net/minecraft/unmapped/C_32220415	net/minecraft/server/Bootstrap
+	m	()V	m_84022598	bootStrap

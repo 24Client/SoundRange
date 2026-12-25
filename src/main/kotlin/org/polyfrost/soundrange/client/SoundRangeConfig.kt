@@ -1,0 +1,178 @@
+package org.polyfrost.soundrange.client
+
+import org.polyfrost.oneconfig.api.config.v1.Config
+import org.polyfrost.oneconfig.api.config.v1.annotations.Slider
+import org.polyfrost.oneconfig.api.config.v1.annotations.Switch
+import org.polyfrost.soundrange.SoundRangeConstants
+
+object SoundRangeConfig : Config(
+    "${SoundRangeConstants.ID}.json",
+    SoundRangeConstants.NAME,
+    Category.QOL,
+) {
+    @JvmStatic
+    @Switch(
+        title = "Enable Sound Range",
+        category = "General",
+        description = "Extends sound hearing range with distance muffling.",
+    )
+    var enabled = true
+
+    @JvmStatic
+    @Switch(
+        title = "Binaural Audio (HRTF)",
+        category = "General",
+        description = "Enables 3D headphone directional audio.",
+    )
+    var binauralAudio = true
+
+    @JvmStatic
+    @Switch(
+        title = "Distance Muffling",
+        category = "General",
+        description = "Softens high frequencies on distant sounds.",
+    )
+    var distanceMuffling = true
+
+    @JvmStatic
+    @Slider(
+        title = "Muffling Strength",
+        category = "General",
+        description = "How strongly distant sounds are muffled.",
+        min = 0f,
+        max = 100f,
+        step = 5f,
+    )
+    var mufflingStrength = 80f
+
+    @JvmStatic
+    @Switch(
+        title = "Block & Floor Occlusion",
+        category = "General",
+        description = "Muffles sounds passing through solid floors and walls.",
+    )
+    var blockOcclusion = true
+
+    @JvmStatic
+    @Slider(
+        title = "Footstep Range",
+        category = "Ranges",
+        description = "Maximum hearing distance for footsteps and movement, in blocks.",
+        min = 16f,
+        max = 64f,
+        step = 2f,
+    )
+    var footstepRange = 38f
+
+    @JvmStatic
+    @Slider(
+        title = "Footstep Boost",
+        category = "Ranges",
+        description = "Boosts other players' footsteps without changing your own.",
+        min = 100f,
+        max = 300f,
+        step = 10f,
+    )
+    var footstepBoost = 150f
+
+    @JvmStatic
+    @Switch(
+        title = "Remote Player Footsteps",
+        category = "Ranges",
+        description = "Plays footsteps for visible players walking beyond normal range.",
+    )
+    var remotePlayerFootsteps = true
+
+    @JvmStatic
+    @Slider(
+        title = "Local Action Range",
+        category = "Ranges",
+        description = "Maximum hearing distance for block placing, breaking, potions, and hits, in blocks.",
+        min = 16f,
+        max = 64f,
+        step = 2f,
+    )
+    var localActionRange = 38f
+
+    @JvmStatic
+    @Switch(
+        title = "Remote Blocks & Combat",
+        category = "Ranges",
+        description = "Plays block, hit, and projectile sounds for visible distant players.",
+    )
+    var remoteBlocksAndCombat = true
+
+    @JvmStatic
+    @Slider(
+        title = "Combat & Projectile Range",
+        category = "Ranges",
+        description = "Maximum hearing distance for bows, fireballs, TNT fuses, and impacts, in blocks.",
+        min = 24f,
+        max = 128f,
+        step = 4f,
+    )
+    var combatRange = 64f
+
+    @JvmStatic
+    @Slider(
+        title = "Loud & Explosion Range",
+        category = "Ranges",
+        description = "Maximum hearing distance for explosions, ender pearls, and thunder, in blocks.",
+        min = 64f,
+        max = 300f,
+        step = 8f,
+    )
+    var loudRange = 200f
+
+    @JvmStatic
+    @Slider(
+        title = "Distant Pearl Floor",
+        category = "Ranges",
+        description = "Minimum volume kept for distant ender pearls across the map.",
+        min = 0f,
+        max = 40f,
+        step = 5f,
+    )
+    var distantPearlFloor = 15f
+
+    @JvmStatic
+    @Switch(
+        title = "Distant Explosion Detection",
+        category = "Ranges",
+        description = "Plays muffled explosion audio for visible distant TNT and explosion effects.",
+    )
+    var distantExplosionDetection = true
+
+    @JvmStatic
+    fun snapshot(): AcousticParams = AcousticParams(
+        enabled = enabled,
+        distanceMuffling = distanceMuffling,
+        mufflingStrength = mufflingStrength / 100f,
+        blockOcclusion = blockOcclusion,
+        footstepRange = footstepRange,
+        footstepBoost = footstepBoost / 100f,
+        combatRange = combatRange,
+        localActionRange = localActionRange,
+        loudRange = loudRange,
+        distantPearlFloor = distantPearlFloor / 100f,
+    )
+
+    init {
+        addDependency("mufflingStrength", "distanceMuffling")
+        addDependency("blockOcclusion", "enabled")
+        addDependency("footstepBoost", "enabled")
+        addDependency("remotePlayerFootsteps", "enabled")
+        addDependency("remoteBlocksAndCombat", "enabled")
+        addDependency("distantExplosionDetection", "enabled")
+        disableAllUnless("enabled")
+
+        addCallback("binauralAudio") {
+            SoundFixCompat.applyBinauralAudio(binauralAudio)
+        }
+        addCallback("enabled") {
+            if (enabled) {
+                SoundFixCompat.applyBinauralAudio(binauralAudio)
+            }
+        }
+    }
+}

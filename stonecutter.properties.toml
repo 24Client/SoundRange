@@ -1,0 +1,19 @@
+mod.id = "soundrange"
+mod.name = "Sound Range"
+mod.group = "org.polyfrost"
+mod.version = "1.0.0"
+
+deps.fabric_loader = "0.19.3"
+deps.oneconfig = "1.11.2"
+deps.soundfix = "1.1.0+mc1.8.9"
+deps.lwjgl_openal = "3.3.3"
+deps.junit = "6.1.3"
+deps.errorprone = "2.51.0"
+
+loomx.loom_version = "1.19-SNAPSHOT"
+
+["1.8.9"]
+mod.mc_compat = "1.8.9"
+mod.mc_releases = ["1.8.9"]
+feather_build = 2
+deps.osl = "0.21.0"

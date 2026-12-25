@@ -1,0 +1,18 @@
+{
+  "required": true,
+  "compatibilityLevel": "JAVA_8",
+  "minVersion": "0.8",
+  "package": "org.polyfrost.soundrange.mixin",
+  "plugin": "org.polyfrost.soundrange.mixin.SoundRangeMixinPlugin",
+  "refmap": "mixins.soundrange.refmap.json",
+  "verbose": true,
+  "client": [
+    "Mixin_ClientPlayNetworkHandler",
+    "Mixin_ClientWorld",
+    "Mixin_SoundFixChannel",
+    "Mixin_SoundFixSoundEngine"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}
