@@ -275,11 +275,31 @@ class SoundRangeEngineTest {
         )
         assertFalse(nanFireball.audible)
 
-        // Seamless overlay resampler produces valid LOOP_SAMPLES mono buffer
-        val samplePcm = ProjectileSynth.toDirectByteBuffer(ProjectileSynth.synthesizePcm16(ProjectileKind.ENDER_PEARL))
+        // Seamless overlay resampler produces valid LOOP_SAMPLES mono buffer & live overlay volume scales 0%-1000%
+        val samplePcm = ProjectileSynth.toDirectByteBuffer(ProjectileSynth.synthesizeBasePcm16(ProjectileKind.ENDER_PEARL))
         val overlay = ProjectileSynth.prepareSeamlessOverlay(samplePcm, 44100f, 1, false)
         assertTrue(overlay != null && overlay.size == ProjectileSynth.LOOP_SAMPLES)
-        val blendedPearl = ProjectileSynth.synthesizePcm16(ProjectileKind.ENDER_PEARL, overlay)
-        assertEquals(ProjectileSynth.LOOP_SAMPLES, blendedPearl.size)
+        val pearlOverlay = ProjectileSynth.synthesizeOverlayPcm16(ProjectileKind.ENDER_PEARL, overlay)
+        assertTrue(pearlOverlay != null && pearlOverlay.size == ProjectileSynth.LOOP_SAMPLES)
+
+        val pearl0 = ProjectileAcoustics.evaluate(
+            ProjectileKind.ENDER_PEARL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, 24.0, 0.0, 0.0, -28.0, 0.0, 1.0f,
+            params.copy(overlayVolumeScale = 0.0f),
+        )
+        val pearl100 = ProjectileAcoustics.evaluate(
+            ProjectileKind.ENDER_PEARL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, 24.0, 0.0, 0.0, -28.0, 0.0, 1.0f,
+            params.copy(overlayVolumeScale = 1.0f),
+        )
+        val pearl800 = ProjectileAcoustics.evaluate(
+            ProjectileKind.ENDER_PEARL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, 24.0, 0.0, 0.0, -28.0, 0.0, 1.0f,
+            params.copy(overlayVolumeScale = 8.0f),
+        )
+        assertEquals(0.0f, pearl0.overlayGain, 0.001f)
+        assertTrue(pearl100.overlayGain > pearl100.gain, "Overlay at 100% should stand out above air layer")
+        assertTrue(pearl800.overlayGain > pearl100.overlayGain, "Overlay should scale cleanly up to 1000%")
+        assertTrue(pearl100.overlayGainHF > pearl100.gainHF, "Overlay keeps gentler LPF so it stays identifiable at distance")
     }
 }

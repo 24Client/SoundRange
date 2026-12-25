@@ -112,6 +112,17 @@ object SoundRangeConfig : Config(
 
     @JvmStatic
     @Slider(
+        title = "Projectile Overlay Volume",
+        category = "Projectiles",
+        description = "Volume multiplier for identifying overlays such as fire on fireballs and portal hum on ender pearls.",
+        min = 0f,
+        max = 1000f,
+        step = 25f,
+    )
+    var projectileOverlayVolume = 100f
+
+    @JvmStatic
+    @Slider(
         title = "Footstep Range",
         category = "Ranges",
         description = "Maximum hearing distance for footsteps and movement, in blocks.",
@@ -222,6 +233,7 @@ object SoundRangeConfig : Config(
         dopplerEnabled = projectileDoppler,
         maxRange = projectileRange,
         volumeScale = projectileVolume / 100f,
+        overlayVolumeScale = projectileOverlayVolume / 100f,
         distanceMuffling = distanceMuffling,
         mufflingStrength = mufflingStrength / 100f,
         distantReverb = distantReverb,
@@ -236,6 +248,7 @@ object SoundRangeConfig : Config(
         addDependency("projectileDoppler", "projectileAudio")
         addDependency("projectileRange", "projectileAudio")
         addDependency("projectileVolume", "projectileAudio")
+        addDependency("projectileOverlayVolume", "projectileAudio")
         addDependency("footstepBoost", "enabled")
         addDependency("remotePlayerFootsteps", "enabled")
         addDependency("remoteBlocksAndCombat", "enabled")

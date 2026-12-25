@@ -15,19 +15,20 @@ enum class ProjectileKind(
     val nominalSpeedBps: Double,
     val minActiveSpeedBps: Double,
     val baseGain: Float,
+    val hasIdentifyingOverlay: Boolean = false,
 ) {
-    ARROW(nominalSpeedBps = 50.0, minActiveSpeedBps = 4.0, baseGain = 0.34f),
-    FIREBALL(nominalSpeedBps = 24.0, minActiveSpeedBps = 2.0, baseGain = 0.40f),
-    ENDER_PEARL(nominalSpeedBps = 28.0, minActiveSpeedBps = 3.0, baseGain = 0.30f),
-    FALLING_TNT(nominalSpeedBps = 22.0, minActiveSpeedBps = 4.5, baseGain = 0.31f),
-    THROWN_LIGHT(nominalSpeedBps = 26.0, minActiveSpeedBps = 4.0, baseGain = 0.17f),
+    ARROW(nominalSpeedBps = 50.0, minActiveSpeedBps = 4.0, baseGain = 0.34f, hasIdentifyingOverlay = false),
+    FIREBALL(nominalSpeedBps = 24.0, minActiveSpeedBps = 2.0, baseGain = 0.36f, hasIdentifyingOverlay = true),
+    ENDER_PEARL(nominalSpeedBps = 28.0, minActiveSpeedBps = 3.0, baseGain = 0.30f, hasIdentifyingOverlay = true),
+    FALLING_TNT(nominalSpeedBps = 22.0, minActiveSpeedBps = 4.5, baseGain = 0.31f, hasIdentifyingOverlay = false),
+    THROWN_LIGHT(nominalSpeedBps = 26.0, minActiveSpeedBps = 4.0, baseGain = 0.17f, hasIdentifyingOverlay = false),
 }
 
 /**
  * Pure procedural 44.1 kHz 16-bit mono PCM synthesizer for seamless looping projectile flight sounds.
- * Uses a shared aerodynamic air-whoosh base layer across arrows, fireballs, and ender pearls,
- * then RMS-matches and mixes strong character layers (vanilla portal.ogg for pearls, vanilla fire.ogg
- * + combustion roar for fireballs) so each projectile is immediately identifiable and balanced in loudness.
+ * Produces separate base aerodynamic air-whoosh buffers and RMS-normalized identifying overlay buffers
+ * (vanilla portal.ogg for ender pearls, vanilla fire.ogg + flame roar for fireballs) so the overlay
+ * volume slider (0%–1000%) can be adjusted live at runtime without regenerating buffers.
  */
 object ProjectileSynth {
     const val SAMPLE_RATE = 44100
@@ -38,26 +39,50 @@ object ProjectileSynth {
     private const val WARMUP_SAMPLES = 4410
     private const val TARGET_FINAL_RMS = 0.26
 
-    fun synthesizePcm16(kind: ProjectileKind, vanillaOverlayMono44k: DoubleArray? = null): ShortArray {
+    /**
+     * Synthesizes the primary aerodynamic flight sound buffer (shared whipping-air base for
+     * arrows, fireballs, and ender pearls; falling wind/whistle/sizzle for TNT; soft whoosh for thrown items).
+     */
+    fun synthesizeBasePcm16(kind: ProjectileKind): ShortArray {
         val total = WARMUP_SAMPLES + LOOP_SAMPLES + XFADE_SAMPLES
         val loop = when (kind) {
             ProjectileKind.ARROW -> extractSeamlessLoop(generateSharedAirWhoosh(total, seed = 101L, flutterStrength = 1.0))
-            ProjectileKind.FIREBALL -> buildFireballLoop(total, vanillaOverlayMono44k)
-            ProjectileKind.ENDER_PEARL -> buildEnderPearlLoop(total, vanillaOverlayMono44k)
+            ProjectileKind.FIREBALL -> extractSeamlessLoop(generateSharedAirWhoosh(total, seed = 201L, flutterStrength = 0.65))
+            ProjectileKind.ENDER_PEARL -> extractSeamlessLoop(generateSharedAirWhoosh(total, seed = 301L, flutterStrength = 0.45))
             ProjectileKind.FALLING_TNT -> extractSeamlessLoop(generateFallingTnt(total))
             ProjectileKind.THROWN_LIGHT -> extractSeamlessLoop(generateThrownLight(total))
         }
+        return finalizePcm16(loop)
+    }
 
-        // Normalize every finished projectile to consistent perceptual RMS loudness so no projectile
-        // sounds overly quiet or overly piercing compared to the others.
-        normalizeRmsInPlace(loop, TARGET_FINAL_RMS)
-
-        val pcm = ShortArray(LOOP_SAMPLES)
-        for (i in 0 until LOOP_SAMPLES) {
-            val shaped = tanh(loop[i] * 1.05)
-            pcm[i] = (shaped * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+    /**
+     * Synthesizes the dedicated identifying overlay buffer (cranked, soft-compressed vanilla portal.ogg
+     * for ENDER_PEARL, vanilla fire.ogg + flame roar for FIREBALL) played in sync on a second 3D OpenAL source
+     * so its volume can be scaled cleanly from 0% to 1000% in real time.
+     */
+    fun synthesizeOverlayPcm16(kind: ProjectileKind, vanillaOverlayMono44k: DoubleArray? = null): ShortArray? {
+        if (!kind.hasIdentifyingOverlay) return null
+        val total = WARMUP_SAMPLES + LOOP_SAMPLES + XFADE_SAMPLES
+        val loop = when (kind) {
+            ProjectileKind.FIREBALL -> buildFireballOverlay(total, vanillaOverlayMono44k)
+            ProjectileKind.ENDER_PEARL -> buildEnderPearlOverlay(total, vanillaOverlayMono44k)
+            else -> return null
         }
-        return pcm
+        return finalizePcm16(loop)
+    }
+
+    /**
+     * Backwards-compatible helper returning the primary flight loop for any projectile kind.
+     */
+    fun synthesizePcm16(kind: ProjectileKind, vanillaOverlayMono44k: DoubleArray? = null): ShortArray {
+        val base = synthesizeBasePcm16(kind)
+        if (!kind.hasIdentifyingOverlay || vanillaOverlayMono44k == null) return base
+        val overlay = synthesizeOverlayPcm16(kind, vanillaOverlayMono44k) ?: return base
+        val mixed = DoubleArray(LOOP_SAMPLES)
+        for (i in 0 until LOOP_SAMPLES) {
+            mixed[i] = base[i] / 32768.0 * 0.55 + overlay[i] / 32768.0 * 0.95
+        }
+        return finalizePcm16(mixed)
     }
 
     /**
@@ -96,7 +121,6 @@ object ProjectileSynth {
             resampled[i] = srcMono[idx0] * (1.0 - frac) + srcMono[idx1] * frac
         }
 
-        // Pick the loudest 2.0-second window so quiet fade-ins in vanilla clips (like portal.ogg) are skipped
         val windowLen = LOOP_SAMPLES + XFADE_SAMPLES
         val bestStart = findLoudestWindowStart(resampled, windowLen)
 
@@ -123,51 +147,44 @@ object ProjectileSynth {
         return buf
     }
 
-    private fun buildFireballLoop(total: Int, vanillaFireOverlay: DoubleArray?): DoubleArray {
-        // Shared noticeable whipping-air base + deep jet-flame rumble + CRANKED vanilla fire.ogg crackle/roar
-        val airBase = extractSeamlessLoop(generateSharedAirWhoosh(total, seed = 201L, flutterStrength = 0.65))
+    private fun finalizePcm16(loop: DoubleArray): ShortArray {
+        normalizeRmsInPlace(loop, TARGET_FINAL_RMS)
+        val pcm = ShortArray(LOOP_SAMPLES)
+        for (i in 0 until LOOP_SAMPLES) {
+            val shaped = tanh(loop[i] * 1.05)
+            pcm[i] = (shaped * 32767.0).toInt().coerceIn(-32768, 32767).toShort()
+        }
+        return pcm
+    }
+
+    private fun buildFireballOverlay(total: Int, vanillaFireOverlay: DoubleArray?): DoubleArray {
         val flameRoar = extractSeamlessLoop(generateFireballRoar(total))
-        normalizeRmsInPlace(airBase, 0.22)
-        normalizeRmsInPlace(flameRoar, 0.22)
-
+        normalizeRmsInPlace(flameRoar, 0.24)
+        if (vanillaFireOverlay == null || vanillaFireOverlay.size != LOOP_SAMPLES) {
+            return flameRoar
+        }
+        val fireLayer = vanillaFireOverlay.copyOf()
+        softCompressInPlace(fireLayer, drive = 2.6)
+        normalizeRmsInPlace(fireLayer, 0.24)
         val out = DoubleArray(LOOP_SAMPLES)
-        if (vanillaFireOverlay != null && vanillaFireOverlay.size == LOOP_SAMPLES) {
-            val fireLayer = vanillaFireOverlay.copyOf()
-            // Gently compress sharp crackle spikes before RMS matching so the continuous fire roar is loud & rich
-            softCompressInPlace(fireLayer, drive = 2.4)
-            normalizeRmsInPlace(fireLayer, 0.22)
-
-            for (i in 0 until LOOP_SAMPLES) {
-                out[i] = airBase[i] * 0.68 + flameRoar[i] * 0.55 + fireLayer[i] * 1.15
-            }
-        } else {
-            for (i in 0 until LOOP_SAMPLES) {
-                out[i] = airBase[i] * 0.75 + flameRoar[i] * 1.10
-            }
+        for (i in 0 until LOOP_SAMPLES) {
+            out[i] = fireLayer[i] * 1.05 + flameRoar[i] * 0.45
         }
         return out
     }
 
-    private fun buildEnderPearlLoop(total: Int, vanillaPortalOverlay: DoubleArray?): DoubleArray {
-        // Lighter air-whoosh base so the CRANKED swirling vanilla portal.ogg is unmistakably dominant
-        val airBase = extractSeamlessLoop(generateSharedAirWhoosh(total, seed = 301L, flutterStrength = 0.45))
+    private fun buildEnderPearlOverlay(total: Int, vanillaPortalOverlay: DoubleArray?): DoubleArray {
         val enderChorus = extractSeamlessLoop(generateEnderChorus(total))
-        normalizeRmsInPlace(airBase, 0.22)
-        normalizeRmsInPlace(enderChorus, 0.22)
-
+        normalizeRmsInPlace(enderChorus, 0.24)
+        if (vanillaPortalOverlay == null || vanillaPortalOverlay.size != LOOP_SAMPLES) {
+            return enderChorus
+        }
+        val portalLayer = vanillaPortalOverlay.copyOf()
+        softCompressInPlace(portalLayer, drive = 2.4)
+        normalizeRmsInPlace(portalLayer, 0.24)
         val out = DoubleArray(LOOP_SAMPLES)
-        if (vanillaPortalOverlay != null && vanillaPortalOverlay.size == LOOP_SAMPLES) {
-            val portalLayer = vanillaPortalOverlay.copyOf()
-            softCompressInPlace(portalLayer, drive = 2.2)
-            normalizeRmsInPlace(portalLayer, 0.22)
-
-            for (i in 0 until LOOP_SAMPLES) {
-                out[i] = airBase[i] * 0.36 + enderChorus[i] * 0.22 + portalLayer[i] * 1.25
-            }
-        } else {
-            for (i in 0 until LOOP_SAMPLES) {
-                out[i] = airBase[i] * 0.42 + enderChorus[i] * 1.15
-            }
+        for (i in 0 until LOOP_SAMPLES) {
+            out[i] = portalLayer[i] * 1.15 + enderChorus[i] * 0.20
         }
         return out
     }
@@ -189,7 +206,7 @@ object ProjectileSynth {
 
     private fun findLoudestWindowStart(samples: DoubleArray, windowLen: Int): Int {
         if (samples.size <= windowLen) return 0
-        val step = 2205 // 50ms search step
+        val step = 2205
         var bestStart = 0
         var bestEnergy = -1.0
         var start = 0
@@ -234,7 +251,6 @@ object ProjectileSynth {
             val a = abs(v)
             if (a > peak) peak = a
         }
-        // Prevent extreme overshoot while preserving RMS target
         if (peak > 1.35) {
             val peakLimit = 1.35 / peak
             for (i in samples.indices) {
@@ -243,9 +259,6 @@ object ProjectileSynth {
         }
     }
 
-    /**
-     * Shared aerodynamic whipping-air base layer used across arrows, fireballs, and ender pearls.
-     */
     private fun generateSharedAirWhoosh(count: Int, seed: Long, flutterStrength: Double): DoubleArray {
         val rng = Random(seed)
         val pink = PinkNoise(rng)

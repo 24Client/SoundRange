@@ -9,6 +9,7 @@ data class ProjectileAcousticParams(
     val dopplerEnabled: Boolean = true,
     val maxRange: Float = 48f,
     val volumeScale: Float = 0.40f,
+    val overlayVolumeScale: Float = 1.0f,
     val distanceMuffling: Boolean = true,
     val mufflingStrength: Float = 0.75f,
     val distantReverb: Boolean = true,
@@ -19,6 +20,8 @@ data class ProjectileAcousticParams(
 data class ProjectileAcousticState(
     val audible: Boolean,
     val gain: Float,
+    val overlayGain: Float,
+    val overlayGainHF: Float,
     val pitch: Float,
     val gainHF: Float,
     val reverbSend: Float,
@@ -86,15 +89,15 @@ object ProjectileAcoustics {
         params: ProjectileAcousticParams,
     ): ProjectileAcousticState {
         if (!params.enabled || params.volumeScale <= 0f || categoryVolume <= 0f) {
-            return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
+            return ProjectileAcousticState(false, 0f, 0f, 1f, 1f, 1f, 0f)
         }
 
         val speed = sqrt(projVx * projVx + projVy * projVy + projVz * projVz)
         if (!speed.isFinite() || speed < kind.minActiveSpeedBps) {
-            return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
+            return ProjectileAcousticState(false, 0f, 0f, 1f, 1f, 1f, 0f)
         }
         if (kind == ProjectileKind.FALLING_TNT && projVy > -4.0) {
-            return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
+            return ProjectileAcousticState(false, 0f, 0f, 1f, 1f, 1f, 0f)
         }
 
         val dx = projX - listenerX
@@ -103,15 +106,13 @@ object ProjectileAcoustics {
         val distance = sqrt(dx * dx + dy * dy + dz * dz)
         val maxRange = params.maxRange.toDouble().coerceAtLeast(16.0)
         if (!distance.isFinite() || distance >= maxRange) {
-            return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
+            return ProjectileAcousticState(false, 0f, 0f, 1f, 1f, 1f, 0f)
         }
 
-        // Fast arrows carry higher-frequency fletching shear and cover ground quickly, so give them
-        // a slightly broader acoustic presence curve and gentler mid-range LPF so they are heard earlier.
-        val refDistance = if (kind == ProjectileKind.ARROW) 6.5 else 4.0
-        val rolloffExp = if (kind == ProjectileKind.ARROW) 0.66 else 0.78
-        val midCutoffHz = if (kind == ProjectileKind.ARROW) 2100.0 else 1350.0
-        val farCutoffHz = if (kind == ProjectileKind.ARROW) 620.0 else 380.0
+        val refDistance = if (kind == ProjectileKind.ARROW) 6.5 else 4.5
+        val rolloffExp = if (kind == ProjectileKind.ARROW) 0.66 else 0.74
+        val midCutoffHz = if (kind == ProjectileKind.ARROW) 2100.0 else 1400.0
+        val farCutoffHz = if (kind == ProjectileKind.ARROW) 620.0 else 400.0
 
         val attenuation = SoundRangeEngine.perceptualDistanceAttenuation(distance, refDistance, maxRange, rolloffExp)
 
@@ -147,9 +148,41 @@ object ProjectileAcoustics {
         )
 
         val makeup = 1.0 + (1.0 - gainHF.toDouble()) * 0.25
-        val finalGain = (kind.baseGain * params.volumeScale * categoryVolume * speedGain * attenuation * occGain * makeup)
-            .toFloat()
-            .coerceIn(0f, 1f)
+        val baseAirRaw = kind.baseGain * params.volumeScale * categoryVolume * speedGain * attenuation * occGain * makeup
+
+        // Identifying overlay (portal.ogg for pearls, fire.ogg for fireballs):
+        // Uses a slightly broader presence curve and gentler LPF so it remains identifiable even when far away.
+        var finalAirGain = baseAirRaw
+        var finalOverlayGain = 0.0
+        var overlayGainHF = gainHF
+
+        if (kind.hasIdentifyingOverlay && params.overlayVolumeScale > 0f) {
+            val overlayAttenuation = SoundRangeEngine.perceptualDistanceAttenuation(distance, 6.0, maxRange, 0.62)
+            overlayGainHF = SoundRangeEngine.computeLowPassGainHF(
+                distance = distance,
+                lpfStartDistance = 8.0,
+                midRefDistance = (maxRange * 0.55).coerceAtLeast(18.0),
+                maxDistance = maxRange,
+                midCutoffHz = 2600.0,
+                farCutoffHz = 950.0,
+                effectiveOcclusion = effectiveOcc,
+                enabled = params.distanceMuffling,
+                strength = params.mufflingStrength,
+            )
+            val overlayMakeup = 1.0 + (1.0 - overlayGainHF.toDouble()) * 0.20
+            // 1.5x baseline presence over the air layer at 100% slider, scalable cleanly up to 1000%
+            val rawOverlay = kind.baseGain * 1.55 * params.volumeScale * params.overlayVolumeScale *
+                categoryVolume * overlayAttenuation * occGain * overlayMakeup
+
+            // If user cranks overlay above OpenAL's 1.0 gain ceiling, gently duck the air layer so the overlay dominates cleanly
+            if (rawOverlay > 1.0) {
+                finalAirGain /= rawOverlay
+            }
+            finalOverlayGain = rawOverlay.coerceIn(0.0, 1.0)
+        }
+
+        val clampedAirGain = finalAirGain.toFloat().coerceIn(0f, 1f)
+        val clampedOverlayGain = finalOverlayGain.toFloat().coerceIn(0f, 1f)
 
         val reverbSend = SoundRangeEngine.computeReverbSend(
             distance = distance,
@@ -162,8 +195,10 @@ object ProjectileAcoustics {
 
         val finalPitch = (speedPitch * doppler).toFloat().coerceIn(0.55f, 1.75f)
         return ProjectileAcousticState(
-            audible = finalGain > 0.0006f,
-            gain = finalGain,
+            audible = clampedAirGain > 0.0006f || clampedOverlayGain > 0.0006f,
+            gain = clampedAirGain,
+            overlayGain = clampedOverlayGain,
+            overlayGainHF = overlayGainHF,
             pitch = finalPitch,
             gainHF = gainHF,
             reverbSend = reverbSend,

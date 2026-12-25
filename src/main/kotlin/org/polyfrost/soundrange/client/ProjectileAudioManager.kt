@@ -23,8 +23,7 @@ import java.util.EnumMap
 import java.util.concurrent.Executor
 import kotlin.math.sqrt
 
-private class ProjectileVoice(
-    val kind: ProjectileKind,
+private class ProjectileAlSource(
     val source: Int,
 ) : SoundRangeChannel {
     private var filterId = 0
@@ -43,6 +42,12 @@ private class ProjectileVoice(
         SoundRangeOpenAL.cleanupChannelFilter(this)
     }
 }
+
+private class ProjectileVoice(
+    val kind: ProjectileKind,
+    val baseSource: ProjectileAlSource,
+    var overlaySource: ProjectileAlSource? = null,
+)
 
 private data class TrackedProjectileMotion(
     val kind: ProjectileKind,
@@ -63,6 +68,8 @@ private data class ProjectileVoiceFrame(
     val y: Double,
     val z: Double,
     val gain: Float,
+    val overlayGain: Float,
+    val overlayGainHF: Float,
     val pitch: Float,
     val gainHF: Float,
     val reverbSend: Float,
@@ -88,7 +95,8 @@ object ProjectileAudioManager {
     private var lastCategoryVolume = 1.0f
 
     // OpenAL-thread state (accessed exclusively on SoundFix's SoundEngineExecutor)
-    private val buffers = EnumMap<ProjectileKind, Int>(ProjectileKind::class.java)
+    private val baseBuffers = EnumMap<ProjectileKind, Int>(ProjectileKind::class.java)
+    private val overlayBuffers = EnumMap<ProjectileKind, Int>(ProjectileKind::class.java)
     private val activeVoices = HashMap<Int, ProjectileVoice>()
     private var buffersInitialized = false
 
@@ -97,9 +105,9 @@ object ProjectileAudioManager {
         trackedMotions.clear()
         hasListenerPrev = false
         lastWorldRef = null
-        // Old OpenAL context is being destroyed/rebuilt by SoundFix; drop stale IDs safely.
         activeVoices.clear()
-        buffers.clear()
+        baseBuffers.clear()
+        overlayBuffers.clear()
         buffersInitialized = false
     }
 
@@ -125,7 +133,6 @@ object ProjectileAudioManager {
             hasListenerPrev = false
         }
 
-        // Update smoothed listener velocity (blocks/sec) for accurate relative Doppler
         if (hasListenerPrev) {
             val instVx = (listenerPos.x - lastListenerX) * 20.0
             val instVy = (listenerPos.y - lastListenerY) * 20.0
@@ -222,16 +229,10 @@ object ProjectileAudioManager {
             }
         }
 
-        // Remove entities that left the world or despawned
         trackedMotions.entries.removeIf { it.value.lastTick < lastTickCounter }
-
         pushVoicesToOpenAl(listenerPos, 0.0, categoryVolume, params, executor)
     }
 
-    /**
-     * Frame-rate interpolation hook called from SoundFix's updateSource() so fast flybys (60 m/s arrows!)
-     * pan across HRTF headphones and sweep Doppler pitch smoothly at 60-240+ FPS instead of 20 Hz steps.
-     */
     @JvmStatic
     fun onFrameUpdate(listenerPos: Vec3d, executor: Executor) {
         if (trackedMotions.isEmpty() || !SoundRangeConfig.enabled || !SoundRangeConfig.projectileAudio) {
@@ -290,7 +291,19 @@ object ProjectileAudioManager {
             frames.add(
                 RankedFrame(
                     distSq = dx * dx + dy * dy + dz * dz,
-                    frame = ProjectileVoiceFrame(id, m.kind, px, py, pz, state.gain, state.pitch, state.gainHF, state.reverbSend),
+                    frame = ProjectileVoiceFrame(
+                        entityId = id,
+                        kind = m.kind,
+                        x = px,
+                        y = py,
+                        z = pz,
+                        gain = state.gain,
+                        overlayGain = state.overlayGain,
+                        overlayGainHF = state.overlayGainHF,
+                        pitch = state.pitch,
+                        gainHF = state.gainHF,
+                        reverbSend = state.reverbSend,
+                    ),
                 ),
             )
         }
@@ -308,34 +321,53 @@ object ProjectileAudioManager {
     }
 
     private fun ensureBuffersOnAlThread(): Boolean {
-        if (buffersInitialized) return buffers.isNotEmpty()
+        if (buffersInitialized) return baseBuffers.isNotEmpty()
         buffersInitialized = true
         try {
             for (kind in ProjectileKind.entries) {
-                AL10.alGetError()
-                val bufId = AL10.alGenBuffers()
-                if (AL10.alGetError() != AL10.AL_NO_ERROR || bufId == 0) {
-                    LOGGER.warn("Failed to allocate OpenAL buffer for projectile {}", kind)
-                    continue
+                val basePcm = ProjectileSynth.synthesizeBasePcm16(kind)
+                val baseId = uploadMonoBuffer(basePcm)
+                if (baseId != 0) {
+                    baseBuffers[kind] = baseId
                 }
-                val overlay = loadVanillaOverlay(kind)
-                val pcm = ProjectileSynth.synthesizePcm16(kind, overlay)
-                val directBuf = ProjectileSynth.toDirectByteBuffer(pcm)
-                AL10.alBufferData(bufId, AL10.AL_FORMAT_MONO16, directBuf, ProjectileSynth.SAMPLE_RATE)
-                if (AL10.alGetError() == AL10.AL_NO_ERROR) {
-                    buffers[kind] = bufId
-                } else {
-                    AL10.alDeleteBuffers(bufId)
+
+                if (kind.hasIdentifyingOverlay) {
+                    val vanillaOverlay = loadVanillaOverlay(kind)
+                    val overlayPcm = ProjectileSynth.synthesizeOverlayPcm16(kind, vanillaOverlay)
+                    if (overlayPcm != null) {
+                        val overlayId = uploadMonoBuffer(overlayPcm)
+                        if (overlayId != 0) {
+                            overlayBuffers[kind] = overlayId
+                        }
+                    }
                 }
             }
-            if (buffers.isNotEmpty()) {
-                LOGGER.info("Synthesized {} procedural projectile flight loops", buffers.size)
+            if (baseBuffers.isNotEmpty()) {
+                LOGGER.info(
+                    "Synthesized {} projectile flight bases and {} live identifying overlays",
+                    baseBuffers.size,
+                    overlayBuffers.size,
+                )
             }
         } catch (t: Throwable) {
             LOGGER.warn("Failed to synthesize OpenAL projectile buffers", t)
-            buffers.clear()
+            baseBuffers.clear()
+            overlayBuffers.clear()
         }
-        return buffers.isNotEmpty()
+        return baseBuffers.isNotEmpty()
+    }
+
+    private fun uploadMonoBuffer(pcm: ShortArray): Int {
+        AL10.alGetError()
+        val bufId = AL10.alGenBuffers()
+        if (AL10.alGetError() != AL10.AL_NO_ERROR || bufId == 0) return 0
+        val directBuf = ProjectileSynth.toDirectByteBuffer(pcm)
+        AL10.alBufferData(bufId, AL10.AL_FORMAT_MONO16, directBuf, ProjectileSynth.SAMPLE_RATE)
+        if (AL10.alGetError() != AL10.AL_NO_ERROR) {
+            AL10.alDeleteBuffers(bufId)
+            return 0
+        }
+        return bufId
     }
 
     private fun applyFramesOnAlThread(frames: List<ProjectileVoiceFrame>) {
@@ -350,7 +382,6 @@ object ProjectileAudioManager {
             keepIds.add(f.entityId)
         }
 
-        // Stop & destroy voices for projectiles that impacted, slowed down, or left range
         val it = activeVoices.entries.iterator()
         while (it.hasNext()) {
             val entry = it.next()
@@ -374,28 +405,64 @@ object ProjectileAudioManager {
                 voice = null
             }
             if (voice == null) {
-                val bufId = buffers[f.kind] ?: continue
-                AL10.alGetError()
-                val src = AL10.alGenSources()
-                if (AL10.alGetError() != AL10.AL_NO_ERROR || src == 0) continue
-
-                AL10.alSourcei(src, AL10.AL_BUFFER, bufId)
-                AL10.alSourcei(src, AL10.AL_LOOPING, AL10.AL_TRUE)
-                AL10.alSourcei(src, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE)
-                if (canSpatializeSoft) {
-                    AL10.alSourcei(src, AL_SOURCE_SPATIALIZE_SOFT, AL10.AL_TRUE)
+                val baseBufId = baseBuffers[f.kind] ?: continue
+                val baseSrc = createLoopingSource(baseBufId, canSpatializeSoft) ?: continue
+                val overlayBufId = overlayBuffers[f.kind]
+                val overlaySrc = if (overlayBufId != null && f.overlayGain > 0.0006f) {
+                    createLoopingSource(overlayBufId, canSpatializeSoft)
+                } else {
+                    null
                 }
-                voice = ProjectileVoice(f.kind, src)
+                voice = ProjectileVoice(f.kind, baseSrc, overlaySrc)
                 activeVoices[f.entityId] = voice
             }
 
-            AL10.alSource3f(voice.source, AL10.AL_POSITION, f.x.toFloat(), f.y.toFloat(), f.z.toFloat())
-            AL10.alSourcef(voice.source, AL10.AL_PITCH, f.pitch)
-            SoundRangeOpenAL.applyToChannel(voice, f.gain, f.gainHF, f.reverbSend)
+            updateSourceOnAlThread(voice.baseSource, f.x, f.y, f.z, f.pitch, f.gain, f.gainHF, f.reverbSend)
 
-            if (AL10.alGetSourcei(voice.source, AL10.AL_SOURCE_STATE) != AL10.AL_PLAYING) {
-                AL10.alSourcePlay(voice.source)
+            // Live overlay source: dynamically created/muted as the user tweaks Projectile Overlay Volume (0%-1000%)
+            val overlayBufId = overlayBuffers[f.kind]
+            if (overlayBufId != null && f.overlayGain > 0.0006f) {
+                val overlaySrc = voice.overlaySource ?: createLoopingSource(overlayBufId, canSpatializeSoft)?.also {
+                    voice.overlaySource = it
+                }
+                if (overlaySrc != null) {
+                    updateSourceOnAlThread(overlaySrc, f.x, f.y, f.z, f.pitch, f.overlayGain, f.overlayGainHF, f.reverbSend)
+                }
+            } else if (voice.overlaySource != null) {
+                destroySingleSource(voice.overlaySource!!)
+                voice.overlaySource = null
             }
+        }
+    }
+
+    private fun createLoopingSource(bufferId: Int, canSpatializeSoft: Boolean): ProjectileAlSource? {
+        AL10.alGetError()
+        val src = AL10.alGenSources()
+        if (AL10.alGetError() != AL10.AL_NO_ERROR || src == 0) return null
+        AL10.alSourcei(src, AL10.AL_BUFFER, bufferId)
+        AL10.alSourcei(src, AL10.AL_LOOPING, AL10.AL_TRUE)
+        AL10.alSourcei(src, AL10.AL_SOURCE_RELATIVE, AL10.AL_FALSE)
+        if (canSpatializeSoft) {
+            AL10.alSourcei(src, AL_SOURCE_SPATIALIZE_SOFT, AL10.AL_TRUE)
+        }
+        return ProjectileAlSource(src)
+    }
+
+    private fun updateSourceOnAlThread(
+        alSrc: ProjectileAlSource,
+        x: Double,
+        y: Double,
+        z: Double,
+        pitch: Float,
+        gain: Float,
+        gainHF: Float,
+        reverbSend: Float,
+    ) {
+        AL10.alSource3f(alSrc.source, AL10.AL_POSITION, x.toFloat(), y.toFloat(), z.toFloat())
+        AL10.alSourcef(alSrc.source, AL10.AL_PITCH, pitch)
+        SoundRangeOpenAL.applyToChannel(alSrc, gain, gainHF, reverbSend)
+        if (AL10.alGetSourcei(alSrc.source, AL10.AL_SOURCE_STATE) != AL10.AL_PLAYING) {
+            AL10.alSourcePlay(alSrc.source)
         }
     }
 
@@ -408,13 +475,18 @@ object ProjectileAudioManager {
     }
 
     private fun destroyVoiceOnAlThread(voice: ProjectileVoice) {
+        destroySingleSource(voice.baseSource)
+        voice.overlaySource?.let { destroySingleSource(it) }
+    }
+
+    private fun destroySingleSource(alSrc: ProjectileAlSource) {
         try {
-            AL10.alSourceStop(voice.source)
-            voice.`soundrange$cleanupFilter`()
-            AL10.alSourcei(voice.source, AL10.AL_BUFFER, 0)
-            AL10.alDeleteSources(voice.source)
+            AL10.alSourceStop(alSrc.source)
+            alSrc.`soundrange$cleanupFilter`()
+            AL10.alSourcei(alSrc.source, AL10.AL_BUFFER, 0)
+            AL10.alDeleteSources(alSrc.source)
         } catch (t: Throwable) {
-            LOGGER.debug("Error destroying projectile source {}", voice.source, t)
+            LOGGER.debug("Error destroying projectile source {}", alSrc.source, t)
         }
     }
 
