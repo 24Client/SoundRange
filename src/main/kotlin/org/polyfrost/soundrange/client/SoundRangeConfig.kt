@@ -106,9 +106,9 @@ object SoundRangeConfig : Config(
         description = "Volume multiplier for flying projectile audio.",
         min = 0f,
         max = 200f,
-        step = 10f,
+        step = 5f,
     )
-    var projectileVolume = 100f
+    var projectileVolume = 40f
 
     @JvmStatic
     @Slider(

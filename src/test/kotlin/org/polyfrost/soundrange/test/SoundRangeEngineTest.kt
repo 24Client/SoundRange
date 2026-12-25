@@ -260,5 +260,26 @@ class SoundRangeEngineTest {
         assertFalse(stationaryTnt.audible)
         assertTrue(fallingTnt.audible)
         assertTrue(fallingTnt.pitch > 1.0f, "Approaching falling TNT should shift slightly higher in pitch")
+
+        // Arrow at 28 blocks remains clearly audible at the new default 40% volume
+        val midArrow = ProjectileAcoustics.evaluate(
+            ProjectileKind.ARROW, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            2.0, 0.0, 28.0, 0.0, 0.0, -52.0, 0.0, 1.0f, params,
+        )
+        assertTrue(midArrow.audible && midArrow.gain >= 0.045f, "Expected audible arrow at 28m, got ${midArrow.gain}")
+
+        // NaN position/velocity is safely rejected
+        val nanFireball = ProjectileAcoustics.evaluate(
+            ProjectileKind.FIREBALL, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+            Double.NaN, 0.0, 10.0, Double.NaN, 0.0, -20.0, 0.0, 1.0f, params,
+        )
+        assertFalse(nanFireball.audible)
+
+        // Seamless overlay resampler produces valid LOOP_SAMPLES mono buffer
+        val samplePcm = ProjectileSynth.toDirectByteBuffer(ProjectileSynth.synthesizePcm16(ProjectileKind.ENDER_PEARL))
+        val overlay = ProjectileSynth.prepareSeamlessOverlay(samplePcm, 44100f, 1, false)
+        assertTrue(overlay != null && overlay.size == ProjectileSynth.LOOP_SAMPLES)
+        val blendedPearl = ProjectileSynth.synthesizePcm16(ProjectileKind.ENDER_PEARL, overlay)
+        assertEquals(ProjectileSynth.LOOP_SAMPLES, blendedPearl.size)
     }
 }

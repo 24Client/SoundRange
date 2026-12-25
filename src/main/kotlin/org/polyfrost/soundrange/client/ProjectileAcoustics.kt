@@ -8,7 +8,7 @@ data class ProjectileAcousticParams(
     val enabled: Boolean = true,
     val dopplerEnabled: Boolean = true,
     val maxRange: Float = 48f,
-    val volumeScale: Float = 1.0f,
+    val volumeScale: Float = 0.40f,
     val distanceMuffling: Boolean = true,
     val mufflingStrength: Float = 0.75f,
     val distantReverb: Boolean = true,
@@ -61,7 +61,6 @@ object ProjectileAcoustics {
         val relVy = projVy - listenerVy
         val relVz = projVz - listenerVz
 
-        // Positive radial velocity = moving away; negative = approaching
         val radialVel = (relVx * dx + relVy * dy + relVz * dz) * invDist
         val denom = (SPEED_OF_SOUND_MPS + radialVel).coerceAtLeast(SPEED_OF_SOUND_MPS * 0.5)
         return (SPEED_OF_SOUND_MPS / denom).coerceIn(MIN_DOPPLER_PITCH, MAX_DOPPLER_PITCH)
@@ -91,10 +90,9 @@ object ProjectileAcoustics {
         }
 
         val speed = sqrt(projVx * projVx + projVy * projVy + projVz * projVz)
-        if (speed < kind.minActiveSpeedBps) {
+        if (!speed.isFinite() || speed < kind.minActiveSpeedBps) {
             return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
         }
-        // Primed TNT only makes falling whoosh when descending noticeably
         if (kind == ProjectileKind.FALLING_TNT && projVy > -4.0) {
             return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
         }
@@ -104,16 +102,21 @@ object ProjectileAcoustics {
         val dz = projZ - listenerZ
         val distance = sqrt(dx * dx + dy * dy + dz * dz)
         val maxRange = params.maxRange.toDouble().coerceAtLeast(16.0)
-        if (distance >= maxRange) {
+        if (!distance.isFinite() || distance >= maxRange) {
             return ProjectileAcousticState(false, 0f, 1f, 1f, 0f)
         }
 
-        val refDistance = 3.5
-        val attenuation = SoundRangeEngine.perceptualDistanceAttenuation(distance, refDistance, maxRange, 0.82)
+        // Fast arrows carry higher-frequency fletching shear and cover ground quickly, so give them
+        // a slightly broader acoustic presence curve and gentler mid-range LPF so they are heard earlier.
+        val refDistance = if (kind == ProjectileKind.ARROW) 6.5 else 4.0
+        val rolloffExp = if (kind == ProjectileKind.ARROW) 0.66 else 0.78
+        val midCutoffHz = if (kind == ProjectileKind.ARROW) 2100.0 else 1350.0
+        val farCutoffHz = if (kind == ProjectileKind.ARROW) 620.0 else 380.0
 
-        // Speed scales aerodynamic intensity & natural airflow pitch gently
+        val attenuation = SoundRangeEngine.perceptualDistanceAttenuation(distance, refDistance, maxRange, rolloffExp)
+
         val speedRatio = (speed / kind.nominalSpeedBps).coerceIn(0.25, 1.65)
-        val speedGain = speedRatio.pow(0.65).coerceIn(0.25, 1.25)
+        val speedGain = speedRatio.pow(0.60).coerceIn(0.30, 1.25)
         val speedPitch = (0.88 + 0.16 * speedRatio).coerceIn(0.84, 1.18)
 
         val doppler = if (params.dopplerEnabled) {
@@ -134,16 +137,16 @@ object ProjectileAcoustics {
         val gainHF = SoundRangeEngine.computeLowPassGainHF(
             distance = distance,
             lpfStartDistance = 6.0,
-            midRefDistance = (maxRange * 0.45).coerceAtLeast(14.0),
+            midRefDistance = (maxRange * 0.48).coerceAtLeast(16.0),
             maxDistance = maxRange,
-            midCutoffHz = 1300.0,
-            farCutoffHz = 360.0,
+            midCutoffHz = midCutoffHz,
+            farCutoffHz = farCutoffHz,
             effectiveOcclusion = effectiveOcc,
             enabled = params.distanceMuffling,
             strength = params.mufflingStrength,
         )
 
-        val makeup = 1.0 + (1.0 - gainHF.toDouble()) * 0.22
+        val makeup = 1.0 + (1.0 - gainHF.toDouble()) * 0.25
         val finalGain = (kind.baseGain * params.volumeScale * categoryVolume * speedGain * attenuation * occGain * makeup)
             .toFloat()
             .coerceIn(0f, 1f)
@@ -159,7 +162,7 @@ object ProjectileAcoustics {
 
         val finalPitch = (speedPitch * doppler).toFloat().coerceIn(0.55f, 1.75f)
         return ProjectileAcousticState(
-            audible = finalGain > 0.001f,
+            audible = finalGain > 0.0006f,
             gain = finalGain,
             pitch = finalPitch,
             gainHF = gainHF,

@@ -1,5 +1,6 @@
 package org.polyfrost.soundrange.client
 
+import io.github.moehreag.soundfix.sounds.JOrbisAudioStream
 import net.minecraft.client.Minecraft
 import net.minecraft.client.world.ClientWorld
 import net.minecraft.entity.Entity
@@ -13,6 +14,7 @@ import net.minecraft.entity.projectile.PotionEntity
 import net.minecraft.entity.projectile.SmallFireballEntity
 import net.minecraft.entity.projectile.SnowballEntity
 import net.minecraft.entity.projectile.WitherSkullEntity
+import net.minecraft.resource.Identifier
 import net.minecraft.util.math.Vec3d
 import org.apache.logging.log4j.LogManager
 import org.lwjgl.openal.AL
@@ -154,6 +156,7 @@ object ProjectileAudioManager {
         for (i in 0 until entities.size) {
             val entity = entities[i]
             if (entity.removed) continue
+            if (!entity.x.isFinite() || !entity.y.isFinite() || !entity.z.isFinite()) continue
             val kind = classifyEntity(entity) ?: continue
 
             val dx = entity.x - listenerPos.x
@@ -169,23 +172,23 @@ object ProjectileAudioManager {
                 isFootstep = false,
             )
 
+            val safeEntVx = if (entity.velocityX.isFinite()) entity.velocityX * 20.0 else 0.0
+            val safeEntVy = if (entity.velocityY.isFinite()) entity.velocityY * 20.0 else 0.0
+            val safeEntVz = if (entity.velocityZ.isFinite()) entity.velocityZ * 20.0 else 0.0
+
             if (existing == null || existing.kind != kind) {
-                val initVx = entity.velocityX * 20.0
-                val initVy = entity.velocityY * 20.0
-                val initVz = entity.velocityZ * 20.0
                 trackedMotions[id] = TrackedProjectileMotion(
                     kind = kind,
                     x = entity.x,
                     y = entity.y,
                     z = entity.z,
-                    vx = initVx,
-                    vy = initVy,
-                    vz = initVz,
+                    vx = safeEntVx,
+                    vy = safeEntVy,
+                    vz = safeEntVz,
                     occlusion = occ,
                     lastTick = lastTickCounter,
                 )
             } else {
-                // Measure real displacement velocity (works identically for physics & packet-teleported projectiles!)
                 val dispVx = (entity.x - existing.x) * 20.0
                 val dispVy = (entity.y - existing.y) * 20.0
                 val dispVz = (entity.z - existing.z) * 20.0
@@ -194,14 +197,14 @@ object ProjectileAudioManager {
                 val useVx: Double
                 val useVy: Double
                 val useVz: Double
-                if (dispSpeed > 0.5 && dispSpeed < 160.0) {
+                if (dispSpeed.isFinite() && dispSpeed > 0.5 && dispSpeed < 160.0) {
                     useVx = dispVx
                     useVy = dispVy
                     useVz = dispVz
                 } else if (dispSpeed <= 0.5 && !entity.onGround && kind != ProjectileKind.ARROW) {
-                    useVx = entity.velocityX * 20.0
-                    useVy = entity.velocityY * 20.0
-                    useVz = entity.velocityZ * 20.0
+                    useVx = safeEntVx
+                    useVy = safeEntVy
+                    useVz = safeEntVz
                 } else {
                     useVx = 0.0
                     useVy = 0.0
@@ -315,7 +318,8 @@ object ProjectileAudioManager {
                     LOGGER.warn("Failed to allocate OpenAL buffer for projectile {}", kind)
                     continue
                 }
-                val pcm = ProjectileSynth.synthesizePcm16(kind)
+                val overlay = loadVanillaOverlay(kind)
+                val pcm = ProjectileSynth.synthesizePcm16(kind, overlay)
                 val directBuf = ProjectileSynth.toDirectByteBuffer(pcm)
                 AL10.alBufferData(bufId, AL10.AL_FORMAT_MONO16, directBuf, ProjectileSynth.SAMPLE_RATE)
                 if (AL10.alGetError() == AL10.AL_NO_ERROR) {
@@ -411,6 +415,37 @@ object ProjectileAudioManager {
             AL10.alDeleteSources(voice.source)
         } catch (t: Throwable) {
             LOGGER.debug("Error destroying projectile source {}", voice.source, t)
+        }
+    }
+
+    private fun loadVanillaOverlay(kind: ProjectileKind): DoubleArray? {
+        val resourcePath = when (kind) {
+            ProjectileKind.ENDER_PEARL -> "sounds/portal/portal.ogg"
+            ProjectileKind.FIREBALL -> "sounds/fire/fire.ogg"
+            else -> return null
+        }
+        return try {
+            val rm = Minecraft.getInstance()?.resourceManager ?: return null
+            val resource = rm.getResource(Identifier("minecraft", resourcePath))
+            resource.asStream().use { rawStream ->
+                JOrbisAudioStream(rawStream).use { ogg ->
+                    val format = ogg.format
+                    val pcmBytes = ogg.readAll()
+                    val overlay = ProjectileSynth.prepareSeamlessOverlay(
+                        pcmBytes = pcmBytes,
+                        sourceSampleRate = format.sampleRate,
+                        channels = format.channels,
+                        bigEndian = format.isBigEndian,
+                    )
+                    if (overlay != null) {
+                        LOGGER.info("Loaded vanilla {} overlay for {} flight audio", resourcePath, kind)
+                    }
+                    overlay
+                }
+            }
+        } catch (t: Throwable) {
+            LOGGER.debug("Using procedural fallback for {} (could not load {})", kind, resourcePath, t)
+            null
         }
     }
 
