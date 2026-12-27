@@ -10,6 +10,7 @@
     "Mixin_ClientPlayNetworkHandler",
     "Mixin_ClientWorld",
     "Mixin_SoundFixChannel",
+    "Mixin_SoundFixLibrary",
     "Mixin_SoundFixSoundEngine"
   ],
   "injectors": {

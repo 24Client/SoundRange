@@ -1,10 +1,13 @@
 package org.polyfrost.soundrange.client
 
+import net.minecraft.client.Minecraft
 import org.polyfrost.oneconfig.api.config.v1.Config
+import org.polyfrost.oneconfig.api.config.v1.annotations.Button
 import org.polyfrost.oneconfig.api.config.v1.annotations.Dropdown
 import org.polyfrost.oneconfig.api.config.v1.annotations.Keybind
 import org.polyfrost.oneconfig.api.config.v1.annotations.Slider
 import org.polyfrost.oneconfig.api.config.v1.annotations.Switch
+import org.polyfrost.oneconfig.api.platform.v1.Platform
 import org.polyfrost.oneconfig.api.ui.v1.keybind.BindNotInScreen
 import org.polyfrost.oneconfig.api.ui.v1.keybind.KeybindHelper
 import org.polyfrost.oneconfig.api.ui.v1.keybind.KeybindManager
@@ -28,8 +31,8 @@ object SoundRangeConfig : Config(
     @Dropdown(
         title = "Audio Output Mode",
         category = "General",
-        options = ["Headphones", "Speakers"],
-        description = "Switches between headphone binaural audio and stereo speaker output.",
+        options = ["Headphones", "Speakers", "Binaural Speakers (Experimental)"],
+        description = "Selects headphone binaural, stereo speakers, or crosstalk-cancelled binaural speakers.",
     )
     var audioOutputMode = 0
 
@@ -39,6 +42,44 @@ object SoundRangeConfig : Config(
         description = "Cycles between audio output modes.",
     )
     var cycleOutputModeBind = KeybindHelper.builder().build()
+
+    @JvmStatic
+    @Volatile
+    @Slider(
+        title = "Speaker Delay (\u00B5s)",
+        category = "General",
+        subcategory = "Binaural Speakers",
+        description = "Cross-feed delay in microseconds for speaker crosstalk cancellation.",
+        min = 50f,
+        max = 250f,
+        step = 1f,
+    )
+    var raceDelayMicros = 100f
+
+    @JvmStatic
+    @Volatile
+    @Slider(
+        title = "Cancellation Strength",
+        category = "General",
+        subcategory = "Binaural Speakers",
+        description = "Attenuation gain of the crosstalk cancellation path.",
+        min = 0.30f,
+        max = 0.85f,
+        step = 0.01f,
+    )
+    var raceStrength = 0.65f
+
+    @Button(
+        title = "Calibrate Binaural Speakers",
+        category = "General",
+        subcategory = "Binaural Speakers",
+        description = "Opens an interactive guide to tune delay and strength with a live test sound.",
+        text = "Calibrate",
+    )
+    fun openCalibrationScreen() {
+        val current = Minecraft.getInstance()?.screen
+        Platform.screen().display(BinauralCalibrationScreen(current))
+    }
 
     private var registeredCycleOutputModeBind: OneConfigKeybind? = null
 
@@ -281,7 +322,7 @@ object SoundRangeConfig : Config(
         audioOutputMode = next.ordinal
         save()
         if (enabled) {
-            SoundFixCompat.applyBinauralAudio(next.usesHrtf)
+            SoundFixCompat.applyOutputMode(next, modEnabled = true)
         }
         AudioModeHud.refreshAll()
         return next
@@ -304,6 +345,10 @@ object SoundRangeConfig : Config(
     }
 
     init {
+        val isBinauralSpeakers: () -> Boolean = { currentOutputMode().usesRaceXtc }
+        hideIf("raceDelayMicros") { !isBinauralSpeakers() }
+        hideIf("raceStrength") { !isBinauralSpeakers() }
+        hideIf("openCalibrationScreen") { !isBinauralSpeakers() }
         addDependency("mufflingStrength", "distanceMuffling")
         addDependency("reverbStrength", "distantReverb")
         addDependency("blockOcclusion", "enabled")
@@ -319,15 +364,11 @@ object SoundRangeConfig : Config(
         disableAllUnless("enabled")
 
         addCallback("audioOutputMode") {
-            if (enabled) {
-                SoundFixCompat.applyBinauralAudio(currentOutputMode().usesHrtf)
-            }
+            SoundFixCompat.applyOutputMode(currentOutputMode(), modEnabled = enabled)
             AudioModeHud.refreshAll()
         }
         addCallback("enabled") {
-            if (enabled) {
-                SoundFixCompat.applyBinauralAudio(currentOutputMode().usesHrtf)
-            }
+            SoundFixCompat.applyOutputMode(currentOutputMode(), modEnabled = enabled)
             AudioModeHud.refreshAll()
         }
         addCallback("cycleOutputModeBind") {

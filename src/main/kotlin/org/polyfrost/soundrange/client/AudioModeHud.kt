@@ -24,6 +24,13 @@ class AudioModeHud : TextHud(
     )
     var speakersText: String = AudioOutputMode.SPEAKERS.displayName
 
+    @Text(
+        title = "Binaural Speakers Text",
+        category = "Display",
+        subcategory = "Text",
+    )
+    var binauralSpeakersText: String = AudioOutputMode.BINAURAL_SPEAKERS.displayName
+
     override fun updateFrequency(): Long = 100_000_000L
 
     override fun setup() {
@@ -31,6 +38,7 @@ class AudioModeHud : TextHud(
         if (isReal) {
             updateWhenChanged("headphonesText")
             updateWhenChanged("speakersText")
+            updateWhenChanged("binauralSpeakersText")
         }
     }
 
@@ -39,6 +47,7 @@ class AudioModeHud : TextHud(
         val label = when (mode) {
             AudioOutputMode.HEADPHONES -> headphonesText
             AudioOutputMode.SPEAKERS -> speakersText
+            AudioOutputMode.BINAURAL_SPEAKERS -> binauralSpeakersText
         }
         return if (label.isEmpty() && HudManager.isEditing) {
             mode.displayName

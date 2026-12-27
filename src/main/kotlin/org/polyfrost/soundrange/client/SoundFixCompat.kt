@@ -67,14 +67,18 @@ object SoundFixCompat {
     }
 
     @JvmStatic
-    fun applyBinauralAudio(enabled: Boolean) {
+    fun applyOutputMode(mode: AudioOutputMode, modEnabled: Boolean = SoundRangeConfig.enabled) {
         if (!ensureReflection()) return
         try {
             val field = hrtfField ?: return
-            val current = field.getBoolean(null)
-            if (current == enabled) return
-            field.setBoolean(null, enabled)
+            val desiredHrtf = if (modEnabled) mode.usesHrtf else field.getBoolean(null)
+            val desiredRace = modEnabled && mode.usesRaceXtc
+            val currentHrtf = field.getBoolean(null)
+            val currentRace = RaceOutputBridge.isActive()
 
+            if (currentHrtf == desiredHrtf && currentRace == desiredRace) return
+
+            field.setBoolean(null, desiredHrtf)
             val engine = engineField?.get(null)
             if (engine != null) {
                 reloadMethod?.invoke(engine)
@@ -84,7 +88,7 @@ object SoundFixCompat {
                 mc.options.save()
             }
         } catch (t: Throwable) {
-            LOGGER.warn("Failed to toggle SoundFix binaural audio (HRTF)", t)
+            LOGGER.warn("Failed to apply SoundFix audio output mode ({})", mode, t)
         }
     }
 }

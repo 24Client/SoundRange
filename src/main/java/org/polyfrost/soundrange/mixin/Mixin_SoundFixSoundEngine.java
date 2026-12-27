@@ -14,7 +14,9 @@ import net.minecraft.entity.living.player.PlayerEntity;
 import net.minecraft.util.math.Vec3d;
 import org.polyfrost.soundrange.client.AcousticParams;
 import org.polyfrost.soundrange.client.AcousticResult;
+import org.polyfrost.soundrange.client.BinauralTestSound;
 import org.polyfrost.soundrange.client.ProjectileAudioManager;
+import org.polyfrost.soundrange.client.RaceOutputBridge;
 import org.polyfrost.soundrange.client.SoundFixCompat;
 import org.polyfrost.soundrange.client.SoundOcclusion;
 import org.polyfrost.soundrange.client.SoundProfile;
@@ -70,6 +72,12 @@ public abstract class Mixin_SoundFixSoundEngine {
         SoundFixCompat.onSoundEnginePreInit();
         SoundRangeOpenAL.resetCapabilities();
         ProjectileAudioManager.onContextReset();
+        BinauralTestSound.onContextReset();
+    }
+
+    @Inject(method = "loadLibrary", at = @At("TAIL"))
+    private void soundrange$onPostLoadLibrary(CallbackInfo ci) {
+        BinauralTestSound.bindExecutor(this.executor);
     }
 
     @Inject(method = "reload", at = @At("HEAD"))
@@ -77,6 +85,8 @@ public abstract class Mixin_SoundFixSoundEngine {
         this.soundrange$activeProfiles.clear();
         SoundRangeOpenAL.resetCapabilities();
         ProjectileAudioManager.onContextReset();
+        BinauralTestSound.onContextReset();
+        RaceOutputBridge.requestFilterReset();
     }
 
     @Inject(method = "destroy", at = @At("HEAD"))
@@ -84,16 +94,21 @@ public abstract class Mixin_SoundFixSoundEngine {
         this.soundrange$activeProfiles.clear();
         SoundRangeOpenAL.resetCapabilities();
         ProjectileAudioManager.onContextReset();
+        BinauralTestSound.onContextReset();
+        BinauralTestSound.bindExecutor(null);
+        RaceOutputBridge.requestFilterReset();
     }
 
     @Inject(method = "pause", at = @At("HEAD"))
     private void soundrange$onPause(CallbackInfo ci) {
         ProjectileAudioManager.onPausedOrStopped(this.executor);
+        RaceOutputBridge.requestFilterReset();
     }
 
     @Inject(method = "stopAll", at = @At("HEAD"))
     private void soundrange$onStopAll(CallbackInfo ci) {
         ProjectileAudioManager.onPausedOrStopped(this.executor);
+        RaceOutputBridge.requestFilterReset();
     }
 
     @Inject(method = "updateSource", at = @At("TAIL"))

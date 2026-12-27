@@ -5,14 +5,19 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.sin
+import kotlin.math.sqrt
 import org.polyfrost.soundrange.client.AcousticParams
 import org.polyfrost.soundrange.client.AudioOutputMode
+import org.polyfrost.soundrange.client.BinauralTestSound
 import org.polyfrost.soundrange.client.DistantExplosionTracker
 import org.polyfrost.soundrange.client.ProjectileAcousticParams
 import org.polyfrost.soundrange.client.ProjectileAcoustics
 import org.polyfrost.soundrange.client.ProjectileKind
 import org.polyfrost.soundrange.client.ProjectileSynth
+import org.polyfrost.soundrange.client.RaceCrosstalkFilter
 import org.polyfrost.soundrange.client.RemoteActionKind
 import org.polyfrost.soundrange.client.RemoteActionTracker
 import org.polyfrost.soundrange.client.RemoteFootstepTracker
@@ -312,18 +317,122 @@ class SoundRangeEngineTest {
     }
 
     @Test
-    fun `audio output mode cycles cleanly and toggles only HRTF`() {
+    fun `audio output mode cycles cleanly across headphones, speakers, and binaural speakers`() {
         assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.fromIndex(0))
         assertEquals(AudioOutputMode.SPEAKERS, AudioOutputMode.fromIndex(1))
+        assertEquals(AudioOutputMode.BINAURAL_SPEAKERS, AudioOutputMode.fromIndex(2))
         assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.fromIndex(-1))
         assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.fromIndex(99))
 
         assertTrue(AudioOutputMode.HEADPHONES.usesHrtf)
+        assertFalse(AudioOutputMode.HEADPHONES.usesRaceXtc)
         assertFalse(AudioOutputMode.SPEAKERS.usesHrtf)
+        assertFalse(AudioOutputMode.SPEAKERS.usesRaceXtc)
+        assertTrue(AudioOutputMode.BINAURAL_SPEAKERS.usesHrtf)
+        assertTrue(AudioOutputMode.BINAURAL_SPEAKERS.usesRaceXtc)
+
         assertEquals("Headphones", AudioOutputMode.HEADPHONES.displayName)
         assertEquals("Speakers", AudioOutputMode.SPEAKERS.displayName)
+        assertEquals("Binaural Speakers", AudioOutputMode.BINAURAL_SPEAKERS.displayName)
 
         assertEquals(AudioOutputMode.SPEAKERS, AudioOutputMode.HEADPHONES.next())
-        assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.SPEAKERS.next())
+        assertEquals(AudioOutputMode.BINAURAL_SPEAKERS, AudioOutputMode.SPEAKERS.next())
+        assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.BINAURAL_SPEAKERS.next())
+    }
+
+    @Test
+    fun `RACE crosstalk filter applies delayed recursive band-limited cancellation and stays bounded`() {
+        val sr = 48000
+        val filter = RaceCrosstalkFilter(sr)
+        filter.setParameters(delayMicros = 125.0, strength = 0.65, immediate = true) // 6.0 samples at 48 kHz
+
+        // 1. Impulse on Left channel only -> inverted delayed cancellation on Right around sample 6,
+        //    followed by positive recursive echo on Left around sample 12.
+        val frames = 64
+        val buf = FloatArray(frames * 2)
+        buf[0] = 0.8f
+        filter.processStereoInterleaved(buf, frames)
+
+        assertTrue(buf[0] > 0.5f, "Direct Left impulse should pass immediately")
+        assertEquals(0.0f, buf[1], 0.0001f, "Right channel at n=0 should remain zero before delay d")
+        val rightAtDelay = buf[6 * 2 + 1]
+        assertTrue(rightAtDelay < -0.10f, "Expected inverted cross-feed on Right at delay d=6, got $rightAtDelay")
+        val leftAt2Delay = (12..15).maxOf { buf[it * 2] }
+        assertTrue(leftAt2Delay > 0.03f, "Expected positive recursive cancellation echo on Left around 2d, got $leftAt2Delay")
+
+        // 2. Band-limiting verification: cancellation strength at 1 kHz must exceed 60 Hz sub-bass and 14 kHz highs
+        fun measureCrossFeedRatio(freqHz: Double): Double {
+            val f = RaceCrosstalkFilter(sr)
+            f.setParameters(delayMicros = 100.0, strength = 0.65, immediate = true)
+            val n = 4096
+            val stereo = FloatArray(n * 2)
+            for (i in 0 until n) {
+                stereo[i * 2] = (0.5 * sin(2.0 * PI * freqHz * i / sr)).toFloat()
+                stereo[i * 2 + 1] = 0.0f
+            }
+            f.processStereoInterleaved(stereo, n)
+            var sumL = 0.0
+            var sumR = 0.0
+            for (i in n / 2 until n) {
+                val l = stereo[i * 2].toDouble()
+                val r = stereo[i * 2 + 1].toDouble()
+                sumL += l * l
+                sumR += r * r
+            }
+            return sqrt(sumR / sumL.coerceAtLeast(1e-12))
+        }
+
+        val ratio60Hz = measureCrossFeedRatio(60.0)
+        val ratio1kHz = measureCrossFeedRatio(1000.0)
+        val ratio14kHz = measureCrossFeedRatio(14000.0)
+        assertTrue(ratio1kHz > ratio60Hz * 1.6, "1 kHz cancellation ($ratio1kHz) should exceed 60 Hz ($ratio60Hz)")
+        assertTrue(ratio1kHz > ratio14kHz * 1.4, "1 kHz cancellation ($ratio1kHz) should exceed 14 kHz ($ratio14kHz)")
+
+        // 3. Stress test at maximum strength (0.85) with live fractional delay sweep (50 -> 250 us)
+        val stress = RaceCrosstalkFilter(sr)
+        stress.setParameters(50.0, 0.85, immediate = true)
+        val block = FloatArray(256 * 2)
+        var rng = 0x1234567
+        for (b in 0 until 20) {
+            val sweepUs = 50.0 + (b / 19.0) * 200.0
+            stress.setParameters(sweepUs, 0.85, immediate = false)
+            for (i in 0 until 256) {
+                rng = rng xor (rng shl 13)
+                rng = rng xor (rng ushr 17)
+                rng = rng xor (rng shl 5)
+                val x = (((rng and 0x7FFFFFFF).toFloat() / 0x3FFFFFFF.toFloat()) - 1.0f) * 0.95f
+                block[i * 2] = x
+                block[i * 2 + 1] = -x // worst-case out-of-phase excitation
+            }
+            stress.processStereoInterleaved(block, 256)
+            for (sample in block) {
+                assertTrue(sample.isFinite(), "RACE output must stay finite during live sweep")
+                assertTrue(abs(sample) < 1.0f, "Soft limiter must prevent digital clipping, got $sample")
+            }
+        }
+
+        // 4. reset() clears all delay/filter states cleanly
+        stress.reset()
+        block.fill(0.0f)
+        stress.processStereoInterleaved(block, 256)
+        assertEquals(0.0f, block.maxOf { abs(it) }, 1e-6f)
+    }
+
+    @Test
+    fun `calibration test sound generates dry broadband pulses with silent gaps`() {
+        val pcm = BinauralTestSound.synthesizeCalibrationPulsePcm16()
+        assertEquals(BinauralTestSound.LOOP_SAMPLES, pcm.size)
+        val maxAbs = pcm.maxOf { abs(it.toInt()) }
+        assertTrue(maxAbs > 15000, "Expected crisp broadband pulse amplitude, got $maxAbs")
+
+        // Between 0.22s and 0.35s should be completely silent (dry gap between pulses)
+        val gapStart = (BinauralTestSound.SAMPLE_RATE * 0.22).toInt()
+        val gapEnd = (BinauralTestSound.SAMPLE_RATE * 0.35).toInt()
+        var gapPeak = 0
+        for (i in gapStart until gapEnd) {
+            val a = abs(pcm[i].toInt())
+            if (a > gapPeak) gapPeak = a
+        }
+        assertTrue(gapPeak < 100, "Expected clean silent gap between dry pulses, got $gapPeak")
     }
 }

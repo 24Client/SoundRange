@@ -3,9 +3,11 @@ package org.polyfrost.soundrange.client
 enum class AudioOutputMode(
     val displayName: String,
     val usesHrtf: Boolean,
+    val usesRaceXtc: Boolean,
 ) {
-    HEADPHONES("Headphones", true),
-    SPEAKERS("Speakers", false),
+    HEADPHONES("Headphones", usesHrtf = true, usesRaceXtc = false),
+    SPEAKERS("Speakers", usesHrtf = false, usesRaceXtc = false),
+    BINAURAL_SPEAKERS("Binaural Speakers", usesHrtf = true, usesRaceXtc = true),
     ;
 
     fun next(): AudioOutputMode {
