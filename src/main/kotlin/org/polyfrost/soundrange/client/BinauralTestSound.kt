@@ -7,30 +7,32 @@ import java.nio.ByteOrder
 import java.util.concurrent.Executor
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 
 /**
- * Generates and plays a dry, broadband pulsed calibration sound hard-panned Left or Right
- * directly through SoundFix's active HRTF OpenAL context (and therefore through the RACE bridge).
+ * Generates and plays dry broadband calibration pulses for Binaural Speakers setup:
+ * - Pure single-channel Ear-Null isolation pulses (injected directly before RACE via [RaceOutputBridge])
+ * - 360-degree orbiting HRTF + RACE pulses (played via OpenAL Soft relative to the listener's head)
  */
 object BinauralTestSound {
     private val LOGGER = LogManager.getLogger("SoundRange/CalibrationAudio")
 
     const val SAMPLE_RATE = 44100
-    const val LOOP_SAMPLES = (SAMPLE_RATE * 1.6).toInt() // 4 pulses at 0.40s intervals
+    const val LOOP_SAMPLES = (SAMPLE_RATE * 1.6).toInt()
     private const val AL_SOURCE_SPATIALIZE_SOFT = 0x1214
     private const val TEST_GAIN = 0.72f
-    private const val LATERAL_DISTANCE = 2.0f
+    private const val ORBIT_RADIUS = 2.0f
 
     @Volatile
     private var boundExecutor: Executor? = null
 
     @Volatile
-    private var playing = false
+    private var playingOrbit = false
 
     @Volatile
-    private var rightSide = false
+    private var orbitAngleRad = -PI.toFloat() / 2.0f
 
     // Accessed exclusively on SoundFix's SoundEngineExecutor thread
     private var bufferId = 0
@@ -42,56 +44,69 @@ object BinauralTestSound {
     }
 
     @JvmStatic
-    fun isPlaying(): Boolean = playing
+    fun isOrbitPlaying(): Boolean = playingOrbit
 
     @JvmStatic
-    fun isRightSide(): Boolean = rightSide
+    fun isAnyTestPlaying(): Boolean = playingOrbit || RaceOutputBridge.getIsolationPulseChannel() != 0
 
     @JvmStatic
     fun onContextReset() {
-        playing = false
+        playingOrbit = false
         bufferId = 0
         sourceId = 0
     }
 
     @JvmStatic
-    fun start(playRight: Boolean = rightSide) {
-        rightSide = playRight
-        val exec = boundExecutor ?: return
-        playing = true
-        exec.execute { startOnAlThread(playRight) }
+    fun startIsolation(rightSide: Boolean) {
+        stopOrbit()
+        RaceOutputBridge.setIsolationPulseChannel(if (rightSide) 2 else 1)
     }
 
     @JvmStatic
-    fun stop() {
-        val wasPlaying = playing
-        playing = false
+    fun startOrbit(initialAngleRad: Float = orbitAngleRad) {
+        RaceOutputBridge.setIsolationPulseChannel(0)
+        orbitAngleRad = initialAngleRad
+        val exec = boundExecutor ?: return
+        playingOrbit = true
+        exec.execute { startOrbitOnAlThread(initialAngleRad) }
+    }
+
+    @JvmStatic
+    fun updateOrbitAngle(angleRad: Float) {
+        orbitAngleRad = angleRad
+        if (!playingOrbit) return
+        val exec = boundExecutor ?: return
+        exec.execute { updatePositionOnAlThread(angleRad) }
+    }
+
+    @JvmStatic
+    fun stopAll() {
+        RaceOutputBridge.setIsolationPulseChannel(0)
+        stopOrbit()
+    }
+
+    private fun stopOrbit() {
+        val wasPlaying = playingOrbit
+        playingOrbit = false
         val exec = boundExecutor ?: return
         if (!wasPlaying && sourceId == 0) return
         exec.execute { stopOnAlThread() }
     }
 
-    @JvmStatic
-    fun setSide(playRight: Boolean) {
-        rightSide = playRight
-        if (!playing) return
-        val exec = boundExecutor ?: return
-        exec.execute { updatePositionOnAlThread(playRight) }
-    }
-
     /**
-     * Synthesizes a completely dry, broadband 44.1 kHz mono PCM loop consisting of 4 crisp
-     * filtered pink-noise + transient click pulses (no pure sine tones, no reverb).
+     * Synthesizes a dry, broadband pulsed signal as normalized floats in `[-0.85, 0.85]`
+     * at the requested sample rate (4 pulses per 1.6 s loop).
      */
-    fun synthesizeCalibrationPulsePcm16(): ShortArray {
-        val out = FloatArray(LOOP_SAMPLES)
-        val pulsePeriod = (SAMPLE_RATE * 0.40).toInt()
-        val pulseLength = (SAMPLE_RATE * 0.145).toInt()
-        val attackSamples = (SAMPLE_RATE * 0.0015).toInt().coerceAtLeast(1)
+    fun synthesizeCalibrationPulseFloat(sampleRate: Int = SAMPLE_RATE): FloatArray {
+        val sr = sampleRate.coerceIn(8000, 192000)
+        val totalSamples = (sr * 1.6).toInt()
+        val out = FloatArray(totalSamples)
+        val pulsePeriod = (sr * 0.40).toInt().coerceAtLeast(1)
+        val pulseLength = (sr * 0.145).toInt()
+        val attackSamples = (sr * 0.0015).toInt().coerceAtLeast(1)
+        val tailSamples = (sr * 0.005).toInt().coerceAtLeast(1)
 
-        // Deterministic xorshift32 PRNG for reproducible pink-noise bursts
         var rng = 0x5A17C0DE
-        // Paul Kellet pink-noise filter state
         var b0 = 0.0
         var b1 = 0.0
         var b2 = 0.0
@@ -99,12 +114,11 @@ object BinauralTestSound {
         var b4 = 0.0
         var b5 = 0.0
         var b6 = 0.0
-        // Gentle 220 Hz HPF to keep low rumble out of the localization test burst
         var hpX1 = 0.0
         var hpY1 = 0.0
-        val hpAlpha = exp(-2.0 * PI * 220.0 / SAMPLE_RATE)
+        val hpAlpha = exp(-2.0 * PI * 220.0 / sr)
 
-        for (i in 0 until LOOP_SAMPLES) {
+        for (i in 0 until totalSamples) {
             val posInCycle = i % pulsePeriod
             if (posInCycle >= pulseLength) {
                 out[i] = 0.0f
@@ -125,16 +139,14 @@ object BinauralTestSound {
             val pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.12
             b6 = white * 0.115926
 
-            // Crisp wooden-tick onset during the first 6 ms gives sharp ITD localization cue
-            val tSec = posInCycle.toDouble() / SAMPLE_RATE
+            val tSec = posInCycle.toDouble() / sr
             val clickEnv = exp(-tSec / 0.0022)
             val click = (white * 0.45 + sin(2.0 * PI * 2400.0 * tSec) * 0.20) * clickEnv
 
-            // Smooth burst envelope: 1.5 ms attack + exponential decay with clean fade-out tail
             val attack = if (posInCycle < attackSamples) posInCycle.toDouble() / attackSamples else 1.0
             val decay = exp(-tSec / 0.048)
-            val tailFade = if (posInCycle > pulseLength - 220) {
-                (pulseLength - posInCycle).toDouble() / 220.0
+            val tailFade = if (posInCycle > pulseLength - tailSamples) {
+                (pulseLength - posInCycle).toDouble() / tailSamples
             } else {
                 1.0
             }
@@ -152,14 +164,22 @@ object BinauralTestSound {
             if (a > peak) peak = a
         }
         val norm = 0.85f / peak
-        return ShortArray(LOOP_SAMPLES) { idx ->
-            (out[idx] * norm * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
+        for (i in out.indices) {
+            out[i] *= norm
+        }
+        return out
+    }
+
+    fun synthesizeCalibrationPulsePcm16(): ShortArray {
+        val floats = synthesizeCalibrationPulseFloat(SAMPLE_RATE)
+        return ShortArray(floats.size) { idx ->
+            (floats[idx] * 32767.0f).toInt().coerceIn(-32768, 32767).toShort()
         }
     }
 
-    private fun startOnAlThread(playRight: Boolean) {
+    private fun startOrbitOnAlThread(initialAngleRad: Float) {
         try {
-            if (!playing) return
+            if (!playingOrbit) return
             AL10.alGetError()
 
             if (bufferId == 0) {
@@ -170,13 +190,13 @@ object BinauralTestSound {
 
                 val genBuf = AL10.alGenBuffers()
                 if (genBuf == 0 || AL10.alGetError() != AL10.AL_NO_ERROR) {
-                    playing = false
+                    playingOrbit = false
                     return
                 }
                 AL10.alBufferData(genBuf, AL10.AL_FORMAT_MONO16, buf, SAMPLE_RATE)
                 if (AL10.alGetError() != AL10.AL_NO_ERROR) {
                     AL10.alDeleteBuffers(genBuf)
-                    playing = false
+                    playingOrbit = false
                     return
                 }
                 bufferId = genBuf
@@ -185,7 +205,7 @@ object BinauralTestSound {
             if (sourceId == 0) {
                 val genSrc = AL10.alGenSources()
                 if (genSrc == 0 || AL10.alGetError() != AL10.AL_NO_ERROR) {
-                    playing = false
+                    playingOrbit = false
                     return
                 }
                 sourceId = genSrc
@@ -198,22 +218,25 @@ object BinauralTestSound {
             AL10.alSourcef(sourceId, AL10.AL_ROLLOFF_FACTOR, 0.0f)
             AL10.alSourcef(sourceId, AL10.AL_GAIN, TEST_GAIN)
             AL10.alSourcef(sourceId, AL10.AL_PITCH, 1.0f)
-            updatePositionOnAlThread(playRight)
+            updatePositionOnAlThread(initialAngleRad)
 
             if (AL10.alGetSourcei(sourceId, AL10.AL_SOURCE_STATE) != AL10.AL_PLAYING) {
                 AL10.alSourcePlay(sourceId)
             }
         } catch (t: Throwable) {
-            playing = false
-            LOGGER.warn("Failed to start binaural speaker calibration test sound", t)
+            playingOrbit = false
+            LOGGER.warn("Failed to start orbiting calibration test sound", t)
         }
     }
 
-    private fun updatePositionOnAlThread(playRight: Boolean) {
+    private fun updatePositionOnAlThread(angleRad: Float) {
         val src = sourceId
         if (src == 0) return
-        val x = if (playRight) LATERAL_DISTANCE else -LATERAL_DISTANCE
-        AL10.alSource3f(src, AL10.AL_POSITION, x, 0.0f, 0.0f)
+        // OpenAL listener faces -Z, with +X to the right and -X to the left:
+        // angle = 0 -> Front (0, 0, -R), +pi/2 -> Right (+R, 0, 0), pi -> Behind (0, 0, +R), -pi/2 -> Left (-R, 0, 0)
+        val x = (sin(angleRad.toDouble()) * ORBIT_RADIUS).toFloat()
+        val z = (-cos(angleRad.toDouble()) * ORBIT_RADIUS).toFloat()
+        AL10.alSource3f(src, AL10.AL_POSITION, x, 0.0f, z)
     }
 
     private fun stopOnAlThread() {

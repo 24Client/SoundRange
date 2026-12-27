@@ -346,8 +346,8 @@ class SoundRangeEngineTest {
         val filter = RaceCrosstalkFilter(sr)
         filter.setParameters(delayMicros = 125.0, strength = 0.65, immediate = true) // 6.0 samples at 48 kHz
 
-        // 1. Impulse on Left channel only -> inverted delayed cancellation on Right around sample 6,
-        //    followed by positive recursive echo on Left around sample 12.
+        // 1. Impulse on Left channel only -> inverted delayed cancellation on Right around effective delay,
+        //    followed by positive recursive echo on Left around 2d.
         val frames = 64
         val buf = FloatArray(frames * 2)
         buf[0] = 0.8f
@@ -355,9 +355,9 @@ class SoundRangeEngineTest {
 
         assertTrue(buf[0] > 0.5f, "Direct Left impulse should pass immediately")
         assertEquals(0.0f, buf[1], 0.0001f, "Right channel at n=0 should remain zero before delay d")
-        val rightAtDelay = buf[6 * 2 + 1]
-        assertTrue(rightAtDelay < -0.10f, "Expected inverted cross-feed on Right at delay d=6, got $rightAtDelay")
-        val leftAt2Delay = (12..15).maxOf { buf[it * 2] }
+        val rightMin = (4..7).minOf { buf[it * 2 + 1] }
+        assertTrue(rightMin < -0.10f, "Expected inverted cross-feed on Right around delay d, got $rightMin")
+        val leftAt2Delay = (8..15).maxOf { buf[it * 2] }
         assertTrue(leftAt2Delay > 0.03f, "Expected positive recursive cancellation echo on Left around 2d, got $leftAt2Delay")
 
         // 2. Band-limiting verification: cancellation strength at 1 kHz must exceed 60 Hz sub-bass and 14 kHz highs
@@ -388,13 +388,13 @@ class SoundRangeEngineTest {
         assertTrue(ratio1kHz > ratio60Hz * 1.6, "1 kHz cancellation ($ratio1kHz) should exceed 60 Hz ($ratio60Hz)")
         assertTrue(ratio1kHz > ratio14kHz * 1.4, "1 kHz cancellation ($ratio1kHz) should exceed 14 kHz ($ratio14kHz)")
 
-        // 3. Stress test at maximum strength (0.85) with live fractional delay sweep (50 -> 250 us)
+        // 3. Stress test at maximum strength (0.85) with live fractional delay sweep (50 -> 400 us)
         val stress = RaceCrosstalkFilter(sr)
         stress.setParameters(50.0, 0.85, immediate = true)
         val block = FloatArray(256 * 2)
         var rng = 0x1234567
         for (b in 0 until 20) {
-            val sweepUs = 50.0 + (b / 19.0) * 200.0
+            val sweepUs = 50.0 + (b / 19.0) * 350.0
             stress.setParameters(sweepUs, 0.85, immediate = false)
             for (i in 0 until 256) {
                 rng = rng xor (rng shl 13)

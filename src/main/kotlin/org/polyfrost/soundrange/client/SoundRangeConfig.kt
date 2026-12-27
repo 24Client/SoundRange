@@ -51,10 +51,10 @@ object SoundRangeConfig : Config(
         subcategory = "Binaural Speakers",
         description = "Cross-feed delay in microseconds for speaker crosstalk cancellation.",
         min = 50f,
-        max = 250f,
+        max = 400f,
         step = 1f,
     )
-    var raceDelayMicros = 100f
+    var raceDelayMicros = 185f
 
     @JvmStatic
     @Volatile

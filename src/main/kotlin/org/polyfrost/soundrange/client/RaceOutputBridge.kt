@@ -67,6 +67,45 @@ object RaceOutputBridge {
     @Volatile
     private var pumpThread: Thread? = null
 
+    /** Live zero-reload A/B bypass used by the calibration screen. */
+    @Volatile
+    private var calibrationBypass = false
+
+    /**
+     * Pure single-channel isolation pulse injected directly before RACE for ear-null calibration
+     * (0 = off, 1 = pure Left L_in only, 2 = pure Right R_in only).
+     */
+    @Volatile
+    private var isolationPulseChannel = 0
+
+    @JvmStatic
+    fun isCalibrationBypass(): Boolean = calibrationBypass
+
+    @JvmStatic
+    fun setCalibrationBypass(bypass: Boolean) {
+        if (calibrationBypass != bypass) {
+            calibrationBypass = bypass
+            clearFilterRequested.set(true)
+        }
+    }
+
+    @JvmStatic
+    fun getIsolationPulseChannel(): Int = isolationPulseChannel
+
+    @JvmStatic
+    fun setIsolationPulseChannel(channel: Int) {
+        isolationPulseChannel = channel.coerceIn(0, 2)
+    }
+
+    @JvmStatic
+    fun clearCalibrationOverrides() {
+        isolationPulseChannel = 0
+        if (calibrationBypass) {
+            calibrationBypass = false
+            clearFilterRequested.set(true)
+        }
+    }
+
     @JvmStatic
     fun isActive(): Boolean = loopbackDeviceHandle != 0L
 
@@ -246,6 +285,7 @@ object RaceOutputBridge {
     @JvmStatic
     fun stop() {
         running.set(false)
+        clearCalibrationOverrides()
         val thread = pumpThread
         pumpThread = null
         if (thread != null && thread !== Thread.currentThread()) {
@@ -309,6 +349,8 @@ object RaceOutputBridge {
             val pcmBytes = BufferUtils.createByteBuffer(BLOCK_FRAMES * 4)
             val pcmShorts = pcmBytes.asShortBuffer()
             val unqueued = IntArray(1)
+            val isolationPulse = BinauralTestSound.synthesizeCalibrationPulseFloat(sampleRate)
+            val isolationCursor = IntArray(1)
 
             // Prime queue with initial blocks and start playback
             for (i in 0 until NUM_BUFFERS) {
@@ -320,6 +362,8 @@ object RaceOutputBridge {
                     pcmShorts,
                     bufIds[i],
                     sampleRate,
+                    isolationPulse,
+                    isolationCursor,
                 )
             }
             AL10.alSourceQueueBuffers(source, bufIds)
@@ -345,6 +389,8 @@ object RaceOutputBridge {
                             pcmShorts,
                             bufId,
                             sampleRate,
+                            isolationPulse,
+                            isolationCursor,
                         )
                         AL10.alSourceQueueBuffers(source, bufId)
                         count--
@@ -385,14 +431,41 @@ object RaceOutputBridge {
         pcmShorts: ShortBuffer,
         bufferId: Int,
         sampleRate: Int,
+        isolationPulse: FloatArray,
+        isolationCursor: IntArray,
     ) {
         SOFTLoopback.alcRenderSamplesSOFT(loopbackDevice, floatBuf, BLOCK_FRAMES)
-        filter.setParameters(
-            SoundRangeConfig.raceDelayMicros.toDouble(),
-            SoundRangeConfig.raceStrength.toDouble(),
-            immediate = false,
-        )
-        filter.processStereoInterleaved(floatBuf, BLOCK_FRAMES)
+
+        val isoChannel = isolationPulseChannel
+        if (isoChannel != 0 && isolationPulse.isNotEmpty()) {
+            var pos = isolationCursor[0]
+            val len = isolationPulse.size
+            var frame = 0
+            while (frame < BLOCK_FRAMES) {
+                val sample = isolationPulse[pos] * 0.55f
+                pos++
+                if (pos >= len) pos = 0
+                val base = frame * 2
+                if (isoChannel == 1) {
+                    floatBuf[base] = sample
+                    floatBuf[base + 1] = 0.0f
+                } else {
+                    floatBuf[base] = 0.0f
+                    floatBuf[base + 1] = sample
+                }
+                frame++
+            }
+            isolationCursor[0] = pos
+        }
+
+        if (!calibrationBypass) {
+            filter.setParameters(
+                SoundRangeConfig.raceDelayMicros.toDouble(),
+                SoundRangeConfig.raceStrength.toDouble(),
+                immediate = false,
+            )
+            filter.processStereoInterleaved(floatBuf, BLOCK_FRAMES)
+        }
 
         val totalSamples = BLOCK_FRAMES * 2
         pcmShorts.clear()

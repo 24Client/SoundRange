@@ -15,33 +15,35 @@ import kotlin.math.tanh
  *   R_out[n] = R_in[n] - g * BandLimit(L_out[n - d])
  *
  * Uses 4-point cubic Hermite fractional delay interpolation with smooth parameter slewing,
- * first-order Tustin band-limiting on the cancellation path (~165 Hz HPF, ~4800 Hz LPF)
- * for unconditional phase stability and natural head-shadowing, and a transparent C1 soft limiter.
+ * first-order Tustin band-limiting on the cancellation path (~180 Hz HPF, ~4800 Hz LPF)
+ * with passband group-delay compensation so the configured microsecond delay matches true
+ * acoustic speaker geometry across narrow soundbars (50 us) up to wide studio monitors (400 us).
  */
 class RaceCrosstalkFilter(
     sampleRate: Int = 48000,
 ) {
     companion object {
         const val MIN_DELAY_MICROS = 50.0
-        const val MAX_DELAY_MICROS = 250.0
-        const val DEFAULT_DELAY_MICROS = 100.0
+        const val MAX_DELAY_MICROS = 400.0
+        const val DEFAULT_DELAY_MICROS = 185.0
 
         const val MIN_STRENGTH = 0.30
         const val MAX_STRENGTH = 0.85
         const val DEFAULT_STRENGTH = 0.65
 
-        private const val CANCEL_HPF_HZ = 165.0
+        private const val CANCEL_HPF_HZ = 180.0
         private const val CANCEL_LPF_HZ = 4800.0
         private const val PARAM_SMOOTH_SECONDS = 0.012
         private const val LIMITER_KNEE = 0.80
         private const val LIMITER_HEADROOM = 0.19
-        private const val RING_SIZE = 128
+        private const val RING_SIZE = 256
         private const val RING_MASK = RING_SIZE - 1
         private const val DENORMAL_EPS = 1e-18
         private const val FEEDBACK_SAFETY_CLAMP = 4.0
     }
 
     private var sampleRateHz: Double = sampleRate.coerceIn(8000, 192000).toDouble()
+    private var lpfGroupDelayMicros: Double = 0.0
 
     // Ring buffers storing past recursive outputs L_out and R_out
     private val ringL = DoubleArray(RING_SIZE)
@@ -85,6 +87,8 @@ class RaceCrosstalkFilter(
         val lpDen = 1.0 + kLp
         lpB0 = kLp / lpDen
         lpA1 = (kLp - 1.0) / lpDen
+        // Passband group delay of a 1st-order LPF is 1 / (2 * pi * fc)
+        lpfGroupDelayMicros = 1_000_000.0 / (2.0 * PI * lpfHz)
 
         val hpfHz = CANCEL_HPF_HZ.coerceAtMost(lpfHz * 0.25)
         val kHp = tan(PI * hpfHz / sampleRateHz)
@@ -99,7 +103,9 @@ class RaceCrosstalkFilter(
     fun setParameters(delayMicros: Double, strength: Double, immediate: Boolean = false) {
         val clampedDelayUs = delayMicros.coerceIn(MIN_DELAY_MICROS, MAX_DELAY_MICROS)
         val clampedGain = strength.coerceIn(MIN_STRENGTH, MAX_STRENGTH)
-        val samples = (clampedDelayUs * 1e-6 * sampleRateHz).coerceIn(1.0, (RING_SIZE - 4).toDouble())
+        // Subtract the cancellation LPF's ~33 us passband group delay so the effective acoustic delay matches delayMicros
+        val compensatedUs = (clampedDelayUs - lpfGroupDelayMicros).coerceAtLeast(15.0)
+        val samples = (compensatedUs * 1e-6 * sampleRateHz).coerceIn(1.5, (RING_SIZE - 4).toDouble())
 
         targetDelaySamples = samples
         targetGain = clampedGain
@@ -139,18 +145,15 @@ class RaceCrosstalkFilter(
         val sm = smoothCoeff
 
         while (idx < totalFloats) {
-            // Smooth parameter transitions to eliminate zipper noise while dragging calibration sliders
             currentDelaySamples += (targetDelaySamples - currentDelaySamples) * sm
             currentGain += (targetGain - currentGain) * sm
 
             val d = currentDelaySamples
             val g = currentGain
 
-            // Read delayed recursive outputs R_out[n - d] and L_out[n - d] with fractional interpolation
             val delayedR = readFractional(ringR, writeIndex, d)
             val delayedL = readFractional(ringL, writeIndex, d)
 
-            // Band-limit R_out[n - d]: 1st-order LPF (4.8 kHz) -> 1st-order HPF (165 Hz)
             var rLp = lB0 * (delayedR + rLpX1) - lA1 * rLpY1
             if (abs(rLp) < DENORMAL_EPS) rLp = 0.0
             rLpX1 = delayedR
@@ -161,7 +164,6 @@ class RaceCrosstalkFilter(
             rHpX1 = rLp
             rHpY1 = rBand
 
-            // Band-limit L_out[n - d]: 1st-order LPF (4.8 kHz) -> 1st-order HPF (165 Hz)
             var lLp = lB0 * (delayedL + lLpX1) - lA1 * lLpY1
             if (abs(lLp) < DENORMAL_EPS) lLp = 0.0
             lLpX1 = delayedL
@@ -182,7 +184,6 @@ class RaceCrosstalkFilter(
             ringR[writeIndex] = outR
             writeIndex = (writeIndex + 1) and RING_MASK
 
-            // Gentle headroom compensation + smooth C1 soft limiter to prevent feedback clipping
             val headroom = 1.0 / (1.0 + 0.25 * g)
             interleaved[idx] = softLimit(outL * headroom).toFloat()
             interleaved[idx + 1] = softLimit(outR * headroom).toFloat()
@@ -195,8 +196,6 @@ class RaceCrosstalkFilter(
         val frac = delaySamples - intDelay
 
         if (intDelay >= 2) {
-            // 4-point cubic Hermite interpolation over strictly past samples:
-            // y_m1 = n - (intDelay - 1), y0 = n - intDelay, y1 = n - (intDelay + 1), y2 = n - (intDelay + 2)
             val ym1 = ring[(writeIdx - intDelay + 1) and RING_MASK]
             val y0 = ring[(writeIdx - intDelay) and RING_MASK]
             val y1 = ring[(writeIdx - intDelay - 1) and RING_MASK]
@@ -209,7 +208,6 @@ class RaceCrosstalkFilter(
             return ((c3 * frac + c2) * frac + c1) * frac + c0
         }
 
-        // Linear fallback for extremely low sample rates where delay < 2 samples
         val safeInt = intDelay.coerceAtLeast(1)
         val y0 = ring[(writeIdx - safeInt) and RING_MASK]
         val y1 = ring[(writeIdx - safeInt - 1) and RING_MASK]
