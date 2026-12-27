@@ -56,7 +56,7 @@ object SoundFixCompat {
 
         try {
             val field = hrtfField ?: return
-            val desired = SoundRangeConfig.binauralAudio
+            val desired = SoundRangeConfig.currentOutputMode().usesHrtf
             val current = field.getBoolean(null)
             if (current != desired) {
                 field.setBoolean(null, desired)

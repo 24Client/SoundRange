@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import kotlin.math.abs
 import org.polyfrost.soundrange.client.AcousticParams
+import org.polyfrost.soundrange.client.AudioOutputMode
 import org.polyfrost.soundrange.client.DistantExplosionTracker
 import org.polyfrost.soundrange.client.ProjectileAcousticParams
 import org.polyfrost.soundrange.client.ProjectileAcoustics
@@ -308,5 +309,21 @@ class SoundRangeEngineTest {
         assertTrue(pearl100.overlayGain > pearl100.gain, "Overlay at 100% should stand out above air layer")
         assertTrue(pearl800.overlayGain > pearl100.overlayGain, "Overlay should scale cleanly up to 1000%")
         assertTrue(pearl100.overlayGainHF > pearl100.gainHF, "Overlay keeps gentler LPF so it stays identifiable at distance")
+    }
+
+    @Test
+    fun `audio output mode cycles cleanly and toggles only HRTF`() {
+        assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.fromIndex(0))
+        assertEquals(AudioOutputMode.SPEAKERS, AudioOutputMode.fromIndex(1))
+        assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.fromIndex(-1))
+        assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.fromIndex(99))
+
+        assertTrue(AudioOutputMode.HEADPHONES.usesHrtf)
+        assertFalse(AudioOutputMode.SPEAKERS.usesHrtf)
+        assertEquals("Headphones", AudioOutputMode.HEADPHONES.displayName)
+        assertEquals("Speakers", AudioOutputMode.SPEAKERS.displayName)
+
+        assertEquals(AudioOutputMode.SPEAKERS, AudioOutputMode.HEADPHONES.next())
+        assertEquals(AudioOutputMode.HEADPHONES, AudioOutputMode.SPEAKERS.next())
     }
 }

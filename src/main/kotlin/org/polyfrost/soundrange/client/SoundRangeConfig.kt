@@ -1,8 +1,14 @@
 package org.polyfrost.soundrange.client
 
 import org.polyfrost.oneconfig.api.config.v1.Config
+import org.polyfrost.oneconfig.api.config.v1.annotations.Dropdown
+import org.polyfrost.oneconfig.api.config.v1.annotations.Keybind
 import org.polyfrost.oneconfig.api.config.v1.annotations.Slider
 import org.polyfrost.oneconfig.api.config.v1.annotations.Switch
+import org.polyfrost.oneconfig.api.ui.v1.keybind.BindNotInScreen
+import org.polyfrost.oneconfig.api.ui.v1.keybind.KeybindHelper
+import org.polyfrost.oneconfig.api.ui.v1.keybind.KeybindManager
+import org.polyfrost.oneconfig.api.ui.v1.keybind.OneConfigKeybind
 import org.polyfrost.soundrange.SoundRangeConstants
 
 object SoundRangeConfig : Config(
@@ -19,12 +25,29 @@ object SoundRangeConfig : Config(
     var enabled = true
 
     @JvmStatic
-    @Switch(
-        title = "Binaural Audio (HRTF)",
+    @Dropdown(
+        title = "Audio Output Mode",
         category = "General",
-        description = "Enables 3D headphone directional audio.",
+        options = ["Headphones", "Speakers"],
+        description = "Switches between headphone binaural audio and stereo speaker output.",
     )
-    var binauralAudio = true
+    var audioOutputMode = 0
+
+    @Keybind(
+        title = "Cycle Output Mode",
+        category = "General",
+        description = "Cycles between audio output modes.",
+    )
+    var cycleOutputModeBind = KeybindHelper.builder().build()
+
+    private var registeredCycleOutputModeBind: OneConfigKeybind? = null
+
+    private val cycleOutputModeAction: (Boolean) -> Boolean = { pressed ->
+        if (pressed && enabled) {
+            cycleOutputMode()
+        }
+        false
+    }
 
     @JvmStatic
     @Switch(
@@ -249,6 +272,37 @@ object SoundRangeConfig : Config(
         blockOcclusion = blockOcclusion,
     )
 
+    @JvmStatic
+    fun currentOutputMode(): AudioOutputMode = AudioOutputMode.fromIndex(audioOutputMode)
+
+    @JvmStatic
+    fun cycleOutputMode(): AudioOutputMode {
+        val next = currentOutputMode().next()
+        audioOutputMode = next.ordinal
+        save()
+        if (enabled) {
+            SoundFixCompat.applyBinauralAudio(next.usesHrtf)
+        }
+        AudioModeHud.refreshAll()
+        return next
+    }
+
+    override fun initialize(byConfigManager: Boolean) {
+        super.initialize(byConfigManager)
+        refreshCycleOutputModeBind()
+    }
+
+    private fun refreshCycleOutputModeBind() {
+        registeredCycleOutputModeBind?.let { KeybindManager.unregister(it) }
+        val src = cycleOutputModeBind
+        registeredCycleOutputModeBind = if (!src.isBound) {
+            null
+        } else {
+            BindNotInScreen(src.keyCodes, src.mouseBtns, src.mods, src.durationNanos, cycleOutputModeAction)
+                .also { KeybindManager.register(it) }
+        }
+    }
+
     init {
         addDependency("mufflingStrength", "distanceMuffling")
         addDependency("reverbStrength", "distantReverb")
@@ -264,13 +318,20 @@ object SoundRangeConfig : Config(
         addDependency("distantExplosionDetection", "enabled")
         disableAllUnless("enabled")
 
-        addCallback("binauralAudio") {
-            SoundFixCompat.applyBinauralAudio(binauralAudio)
+        addCallback("audioOutputMode") {
+            if (enabled) {
+                SoundFixCompat.applyBinauralAudio(currentOutputMode().usesHrtf)
+            }
+            AudioModeHud.refreshAll()
         }
         addCallback("enabled") {
             if (enabled) {
-                SoundFixCompat.applyBinauralAudio(binauralAudio)
+                SoundFixCompat.applyBinauralAudio(currentOutputMode().usesHrtf)
             }
+            AudioModeHud.refreshAll()
+        }
+        addCallback("cycleOutputModeBind") {
+            refreshCycleOutputModeBind()
         }
     }
 }
